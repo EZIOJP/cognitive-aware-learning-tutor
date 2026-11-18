@@ -282,6 +282,17 @@ export function WearablesSyncPanel() {
           </span>
           <span>Last pull: {fmtWhen(zb?.last_ingest_at)}</span>
           {typeof zb?.days_written === "number" ? <span>Days: {zb.days_written}</span> : null}
+          {zb?.last_ingest_at ? (() => {
+            const age = Date.now() - new Date(zb.last_ingest_at).getTime();
+            if (!Number.isFinite(age) || age < 4 * 60 * 60 * 1000) return null;
+            return (
+              <span className="text-amber-200">
+                stale — Focus only updates when you pull (or on Focus start)
+              </span>
+            );
+          })() : (
+            <span className="text-amber-200">no pull yet</span>
+          )}
         </div>
         {zbHint ? <p className="text-xs text-sky-300/95">{zbHint}</p> : null}
       </div>

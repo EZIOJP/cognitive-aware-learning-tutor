@@ -15,15 +15,11 @@ import {
   type BodyCareVisionSample,
 } from "../../lib/bodyCareVisionBus";
 import { isFocusSleeperActive, subscribeFocusSleeper } from "../../lib/focusSleeper";
+import { focusToast } from "../../lib/focusToast";
 
 function notify(title: string, body: string) {
-  if (typeof Notification === "undefined") return;
-  if (Notification.permission !== "granted") return;
-  try {
-    new Notification(title, { body });
-  } catch {
-    /* ignore */
-  }
+  // Desktop shell → tray balloon as CALT Focus; browser/Cursor → Web Notification host name.
+  focusToast(title, body);
 }
 
 function normalizeHint(raw: string | undefined | null): "sit" | "stand" | "unknown" {

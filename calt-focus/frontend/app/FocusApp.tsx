@@ -30,6 +30,7 @@ import { BodyCareVisionHost } from "@/components/productivity/BodyCareVisionHost
 import { FocusSleeperRuntime } from "@/components/productivity/FocusSleeperRuntime";
 import { PlanningPrefsSheet } from "@/components/productivity/PlanningPrefsSheet";
 import { PlannerRemindersRuntime } from "@/components/productivity/PlannerRemindersRuntime";
+import { ZeppBridgeAutoPullRuntime } from "@/components/productivity/ZeppBridgeAutoPullRuntime";
 
 /** Lean chrome: SoftLand≠Arm shell — no Math / Nutri / Study plugins. */
 function FocusShell() {
@@ -39,6 +40,7 @@ function FocusShell() {
         <div className="focus-shell-root relative flex h-screen w-screen overflow-hidden bg-background">
           <FocusSleeperRuntime />
           <BodyCareRuntime />
+          <ZeppBridgeAutoPullRuntime />
           <PlannerRemindersRuntime />
           <MorningGateRedirect />
           <PlanningPrefsSheet />

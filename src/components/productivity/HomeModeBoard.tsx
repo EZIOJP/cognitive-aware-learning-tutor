@@ -10,18 +10,22 @@ import {
   type DayLoopTask,
 } from "../../api/dayLoopClient";
 import {
+  completePlannerBlock,
   fetchPlannerBlocks,
+  updatePlannerBlock,
   type PlannerBlock,
 } from "../../api/plannerClient";
 import { isFocusEnforcerBridgeAvailable } from "../../lib/enforcerNativeCmd";
 import ActiveWorkSessionEnd from "./ActiveWorkSessionEnd";
 import { FocusJarvisPanel } from "./FocusJarvisPanel";
+import { FOCUS_LOCAL_LLM_HARD_OFF } from "../../lib/focusLocalLlmOff";
 import {
   GOALS_UPDATED_EVENT,
   loadProductivityGoals,
   persistProductivityGoals,
   type ExtraGoal,
 } from "./ProductivityGoalsPanel";
+import { isStudyFocusCategory } from "./fillFocusStudyGaps";
 import { invalidateFocusStatusBus } from "../../lib/focusStatusBus";
 import { useFocusStatus } from "../../hooks/useFocusStatus";
 import { isFocusDesktopShell } from "../../utils/focusDesktopShell";
@@ -171,6 +175,36 @@ function blockAdherence(b: PlannerBlock): number {
   const rem = Math.max(0, Number(b.remaining_minutes ?? planned));
   if (planned <= 0) return 0;
   return Math.round(clamp01((planned - rem) / planned) * 100);
+}
+
+function blockPlannedMinutes(b: PlannerBlock): number {
+  const planned = Math.max(0, Number(b.planned_minutes) || 0);
+  if (planned > 0) return planned;
+  const a = new Date(b.start_at).getTime();
+  const z = new Date(b.end_at).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(z) || z <= a) return 0;
+  return Math.max(1, Math.round((z - a) / 60_000));
+}
+
+/** Minutes marked spent on the block (planned − remaining), or full planned when done. */
+function blockTakenMinutes(b: PlannerBlock): number {
+  const planned = blockPlannedMinutes(b);
+  if (b.status === "done") return planned;
+  const rem = Math.max(0, Number(b.remaining_minutes ?? planned));
+  return Math.max(0, Math.min(planned, planned - rem));
+}
+
+/** Today's study/work calendar blocks for the Home Goals checklist. */
+function planGoalBlocks(blocks: PlannerBlock[]): PlannerBlock[] {
+  return blocks
+    .filter(
+      (b) =>
+        isStudyFocusCategory(b.category || "") &&
+        b.status !== "cancelled" &&
+        b.status !== "rolled",
+    )
+    .slice()
+    .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
 }
 
 function pickRibbonSlots(
@@ -428,6 +462,7 @@ export default function HomeModeBoard({
   const [extraGoals, setExtraGoals] = useState<ExtraGoal[]>(
     () => loadProductivityGoals().extraGoals,
   );
+  const [planBusyId, setPlanBusyId] = useState<number | null>(null);
   const [previewTasks, setPreviewTasks] = useState<
     { id: number; title: string; done: boolean }[]
   >(() => {
@@ -546,6 +581,31 @@ export default function HomeModeBoard({
     setExtraGoals(next.extraGoals);
   }
 
+  async function togglePlanGoal(b: PlannerBlock) {
+    if (planBusyId != null) return;
+    setPlanBusyId(b.id);
+    setHint(null);
+    try {
+      if (b.status === "done") {
+        const planned = blockPlannedMinutes(b);
+        await updatePlannerBlock(b.id, {
+          status: "scheduled",
+          remaining_minutes: planned > 0 ? planned : undefined,
+        });
+      } else {
+        await completePlannerBlock(b.id);
+      }
+      await refreshPlan();
+      invalidateFocusStatusBus({ pipe: true });
+      await evaluateDayClose().catch(() => null);
+      invalidateFocusStatusBus({ pipe: true });
+    } catch (e) {
+      setHint(e instanceof Error ? e.message : "Could not update plan task");
+    } finally {
+      setPlanBusyId(null);
+    }
+  }
+
   if (!focus) return null;
 
   const tasks = loop?.tasks || [];
@@ -605,9 +665,12 @@ export default function HomeModeBoard({
   }
 
   const openExtras = extraGoals.filter((g) => g.title.trim());
-  const cardTotal = checklist.length + openExtras.length;
+  const planGoals = planGoalBlocks(dayBlocks);
+  const cardTotal = planGoals.length + checklist.length + openExtras.length;
   const cardDone =
-    checklist.filter((t) => t.done).length + openExtras.filter((g) => g.done).length;
+    planGoals.filter((b) => b.status === "done").length +
+    checklist.filter((t) => t.done).length +
+    openExtras.filter((g) => g.done).length;
   const cardPct = cardTotal ? Math.round((cardDone / cardTotal) * 100) : 0;
   const softlandGoalMin = Number(
     (status.softland?.goals as { daily_focus_minutes?: number } | undefined)?.daily_focus_minutes,
@@ -738,6 +801,58 @@ export default function HomeModeBoard({
           </div>
 
           <ul className="divide-y divide-white/10 rounded-lg border border-white/10 overflow-hidden">
+            {planGoals.map((b) => {
+              const done = b.status === "done";
+              const planned = blockPlannedMinutes(b);
+              const taken = blockTakenMinutes(b);
+              const busy = planBusyId === b.id;
+              return (
+                <li key={`plan-${b.id}`} className="flex items-center gap-2 px-2.5 py-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className={cn(
+                      "size-4 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors",
+                      done
+                        ? "border-emerald-400/40 bg-emerald-500/15"
+                        : "border-border/60 hover:border-foreground/40",
+                      busy && "opacity-60",
+                    )}
+                    onClick={() => void togglePlanGoal(b)}
+                    aria-label={done ? "Mark plan task incomplete" : "Mark plan task done"}
+                  >
+                    {busy ? (
+                      <Loader2 className="size-2.5 animate-spin text-muted-foreground" />
+                    ) : done ? (
+                      <Check className="size-2.5 text-emerald-300" />
+                    ) : null}
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={cn(
+                        "text-[13px] leading-snug truncate",
+                        done ? "line-through text-muted-foreground" : "text-foreground/90",
+                      )}
+                      title={b.title}
+                    >
+                      {b.title}
+                    </p>
+                    <p className="text-[10px] tabular-nums text-muted-foreground/85 truncate">
+                      {formatRange(b.start_at, b.end_at)}
+                      {planned > 0 ? ` · ${formatHoursMins(planned)}` : ""}
+                      {taken > 0
+                        ? done
+                          ? ` · taken ${formatHoursMins(taken)}`
+                          : ` · ${formatHoursMins(taken)} in`
+                        : ""}
+                    </p>
+                  </div>
+                  <span className="text-[9px] uppercase tracking-wider text-emerald-200/45 shrink-0">
+                    plan
+                  </span>
+                </li>
+              );
+            })}
             {checklist.map((t) => (
               <li key={t.id} className="flex items-center gap-2 px-2.5 py-1.5">
                 <button
@@ -803,9 +918,9 @@ export default function HomeModeBoard({
                 </button>
               </li>
             ))}
-            {!checklist.length && !openExtras.length ? (
+            {!planGoals.length && !checklist.length && !openExtras.length ? (
               <li className="px-2.5 py-2 text-[11px] text-muted-foreground">
-                No todos yet — add a day-loop task or Plan → Goals side todos.
+                No todos yet — confirm a plan with study blocks, or add a day-loop / side todo.
               </li>
             ) : null}
           </ul>
@@ -833,7 +948,7 @@ export default function HomeModeBoard({
         </div>
       </section>
 
-      <FocusJarvisPanel variant="home" />
+      {!FOCUS_LOCAL_LLM_HARD_OFF && <FocusJarvisPanel variant="home" />}
 
       {/* Plan-first: no short/dynamic session create — end leftover only */}
       <ActiveWorkSessionEnd />

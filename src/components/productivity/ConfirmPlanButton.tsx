@@ -81,9 +81,18 @@ export function ConfirmPlanButton({
 
   useEffect(() => {
     if (focusShell) {
-      return subscribeFocusStatus((snap) => {
+      const unsub = subscribeFocusStatus((snap) => {
         if (snap.dayLoop) applyLoop(snap.dayLoop);
       });
+      // After AI/Manual Apply writes today's blocks, re-read planned_minutes so Confirm enables.
+      const onMorning = () => {
+        void refresh();
+      };
+      window.addEventListener(MORNING_UPDATED_EVENT, onMorning);
+      return () => {
+        unsub();
+        window.removeEventListener(MORNING_UPDATED_EVENT, onMorning);
+      };
     }
     void refresh();
   }, [focusShell, refresh, applyLoop]);

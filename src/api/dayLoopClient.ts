@@ -57,6 +57,19 @@ export async function confirmPlanNative(): Promise<{ ok: boolean; error?: string
 }
 
 export async function fetchDayLoopSnapshot(): Promise<DayLoopSnapshot | null> {
+  // Prefer live pipe so Confirm sees planned_minutes right after Apply (mirror can lag).
+  if (isFocusEnforcerBridgeAvailable()) {
+    const r = await enforcerNativeCmd("day.loop_snapshot", {});
+    if (r?.ok) {
+      const loop = r.loop as DayLoopSnapshot | undefined;
+      if (loop && typeof loop === "object") {
+        return {
+          ...loop,
+          tasks: Array.isArray(loop.tasks) ? loop.tasks : [],
+        };
+      }
+    }
+  }
   if (isFocusDesktopShell()) {
     const mir = await fetchDayLoopMirror();
     if (mir && typeof mir === "object" && mir.date) {
@@ -64,15 +77,7 @@ export async function fetchDayLoopSnapshot(): Promise<DayLoopSnapshot | null> {
       return { ...loop, tasks: Array.isArray(loop.tasks) ? loop.tasks : [] };
     }
   }
-  if (!isFocusEnforcerBridgeAvailable()) return null;
-  const r = await enforcerNativeCmd("day.loop_snapshot", {});
-  if (!r?.ok) return null;
-  const loop = r.loop as DayLoopSnapshot | undefined;
-  if (!loop || typeof loop !== "object") return null;
-  return {
-    ...loop,
-    tasks: Array.isArray(loop.tasks) ? loop.tasks : [],
-  };
+  return null;
 }
 
 export async function upsertDayTask(input: {

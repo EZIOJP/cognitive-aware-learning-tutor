@@ -1115,8 +1115,8 @@ export type ProposedPlannerBlock = {
   category: string;
   start_at: string;
   end_at: string;
-  /** study = proposed focus, routine = from templates, existing = already on calendar, break = rest */
-  source?: "study" | "routine" | "existing" | "break";
+  /** study = proposed focus, routine = from templates, existing = already on calendar, break/personal/custom = AI typed */
+  source?: "study" | "routine" | "existing" | "break" | "personal" | "custom";
   existing_id?: number;
 };
 
@@ -1392,6 +1392,10 @@ export const CATEGORY_COLORS: Record<string, string> = {
   food: "#f59e0b",
   spiritual: "#a78bfa",
   personal: "#06b6d4",
+  exercise: "#22c55e",
+  commute: "#64748b",
+  // Planned sleep window (written by Save sleep / routine apply); muted so it never outshouts study.
+  sleep: "#475a8c",
   default: "#6366f1",
 };
 

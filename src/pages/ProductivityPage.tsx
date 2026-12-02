@@ -35,6 +35,7 @@ import {
 } from "../components/productivity/ProductivitySettingsTab";
 import { RoutinesPanel } from "../components/productivity/RoutinesPanel";
 import { PlanningRangePanel } from "../components/productivity/PlanningRangePanel";
+import { PlanGeminiPanel } from "../components/productivity/PlanGeminiPanel";
 import { ProposeStepPanel, applyRangeForHorizon } from "../components/productivity/ProposeStepPanel";
 import { proposeBlockStatKind, blockDurationMinutes } from "../components/productivity/proposeBlockStats";
 import { Link, useSearchParams } from "react-router";
@@ -537,6 +538,10 @@ export function ProductivityPage() {
   const [exportProductiveOnly, setExportProductiveOnly] = useState(false);
   const [proposing, setProposing] = useState(false);
   const [proposed, setProposed] = useState<ProposedPlannerBlock[] | null>(null);
+  /** AI mode drafts for the Plan tab side calendar (dashed preview). */
+  const [aiPreviewDraft, setAiPreviewDraft] = useState<ProposedPlannerBlock[]>([]);
+  /** True while Gemini Generate/Re-generate is in flight — animates draft blocks. */
+  const [aiGenerating, setAiGenerating] = useState(false);
   const [proposeMeta, setProposeMeta] = useState<{
     rationale: string;
     used_llm: boolean;
@@ -550,6 +555,21 @@ export function ProductivityPage() {
   const [hasTimetableBlocks, setHasTimetableBlocks] = useState(false);
   /** Active Plan-tab step — completed steps stay collapsed on the left rail */
   const [planStep, setPlanStep] = useState<"goals" | "routines" | "propose" | "done" | "sync">("routines");
+  /** Manual wizard vs Gemini AI coach (skeleton once + task slices). */
+  const [planMode, setPlanMode] = useState<"manual" | "ai">(() => {
+    try {
+      return localStorage.getItem("calt:plan-mode:v1") === "ai" ? "ai" : "manual";
+    } catch {
+      return "manual";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("calt:plan-mode:v1", planMode);
+    } catch {
+      /* ignore */
+    }
+  }, [planMode]);
   const [dayLockedHours, setDayLockedHours] = useState(0);
   /** Goals step only checks off after Save or Next — not because defaults prefill text */
   const [goalsConfirmed, setGoalsConfirmed] = useState(false);
@@ -1420,6 +1440,55 @@ export function ProductivityPage() {
         {/* Left: planning steps — equal height with Schedule preview */}
         <ResizablePanel defaultSize={44} minSize={28} className="min-h-0 min-w-0">
         <div className="flex h-full min-h-0 min-w-0 flex-col gap-3.5 pr-2 xl:max-h-[calc(100vh-5.5rem)]">
+          <div
+            className="flex shrink-0 items-center gap-1 rounded-xl border border-white/10 bg-black/25 p-1"
+            role="tablist"
+            aria-label="Plan mode"
+          >
+            {(
+              [
+                { id: "manual" as const, label: "Manual" },
+                { id: "ai" as const, label: "AI" },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="tab"
+                aria-selected={planMode === m.id}
+                onClick={() => {
+                  setPlanMode(m.id);
+                  if (m.id !== "ai") setAiGenerating(false);
+                }}
+                className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  planMode === m.id
+                    ? "bg-violet-600/80 text-violet-50"
+                    : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          {planMode === "ai" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <PlanGeminiPanel
+                onPlanBlocksChange={() => {
+                  bumpPlanner();
+                  setPlanAppliedThisSession(true);
+                }}
+                onOpenCalendar={() => setTab("calendar")}
+                onOpenManualRange={() => {
+                  setPlanMode("manual");
+                  setPlanStep("done");
+                }}
+                onPreviewDraftChange={setAiPreviewDraft}
+                onGeneratingChange={setAiGenerating}
+              />
+            </div>
+          ) : (
+            <>
           <nav aria-label="Plan steps" className="shrink-0">
             <ol
               className={`plan-step-rail ${
@@ -1769,7 +1838,9 @@ export function ProductivityPage() {
           })()}
 
           </div>
-        </div>
+          </>
+          )}
+          </div>
         </ResizablePanel>
 
         <ResizableHandle
@@ -1784,11 +1855,23 @@ export function ProductivityPage() {
             <div>
               <h2 className="text-sm font-semibold text-foreground">Schedule preview</h2>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                {proposed?.length
-                  ? "2D day grid · minute-positioned blocks · dashed = draft · Timeline edit for drag/move"
-                  : "Today’s blocks live here — generate a schedule, draft auto plan, or click an hour to add."}
+                {planMode === "ai"
+                  ? aiGenerating
+                    ? "Generating — routines + study drafts are pulsing on the grid while Gemini packs topics."
+                    : aiPreviewDraft.length
+                      ? "Dashed = sleep + study drafts (not applied). Flip days/week across the horizon."
+                      : "AI drafts appear here as dashed sleep + study once wake/bed and topics have a shape."
+                  : proposed?.length
+                    ? "2D day grid · minute-positioned blocks · dashed = draft · Timeline edit for drag/move"
+                    : "Today’s blocks live here — generate a schedule, draft auto plan, or click an hour to add."}
               </p>
             </div>
+            {planMode === "ai" && aiGenerating ? (
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-violet-400/35 bg-violet-500/15 px-2.5 py-1 text-[10px] font-medium text-violet-100">
+                <span className="size-1.5 animate-pulse rounded-full bg-violet-300" aria-hidden />
+                Generating…
+              </span>
+            ) : null}
           </div>
           <Suspense fallback={<p className="text-sm text-muted-foreground px-2 py-4">Opening calendar…</p>}>
           <PlannerCalendar
@@ -1799,8 +1882,10 @@ export function ProductivityPage() {
             onSelectedDayChange={setPlannerDay}
             view={calendarView}
             onViewChange={setCalendarView}
-            draftBlocks={proposed}
-            onDraftBlocksChange={setProposed}
+            draftBlocks={planMode === "ai" ? aiPreviewDraft : proposed}
+            onDraftBlocksChange={planMode === "ai" ? setAiPreviewDraft : setProposed}
+            draftGenerating={planMode === "ai" && aiGenerating}
+            preferDrafts={planMode === "ai" && aiPreviewDraft.length > 0}
           />
           </Suspense>
         </div>

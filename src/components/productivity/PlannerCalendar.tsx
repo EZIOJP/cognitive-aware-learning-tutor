@@ -33,6 +33,7 @@ import {
   actualStackTimeSpan,
   eventsOverlapForFocus,
   draftCoveredBySavedBlocks,
+  savedCoveredByDrafts,
   intervalsInHour,
   intervalDisplayName,
   fmtDurationMinutes,
@@ -45,6 +46,7 @@ import { HourSliceProvider } from "./HourSliceProvider";
 import { DayGridActualLayer } from "./DayGridActualLayer";
 import { buildHourSlicesFromSessions, overnightLeadHoursFromSlices } from "./buildHourSlices";
 import { agentDebugLog } from "../../lib/agentDebugLog";
+import { fetchDayLoopMirror } from "../../api/focusMirrors";
 import { DayGridCreateLayer } from "./DayGridCreateLayer";
 import { PlannerDayTrack } from "./PlannerDayTrack";
 import { ActualStackEvent } from "./ActualStackEvent";
@@ -401,6 +403,13 @@ type Props = {
   draftBlocks?: ProposedPlannerBlock[] | null;
   /** Plan tab: edit draft blocks in the day agenda */
   onDraftBlocksChange?: (blocks: ProposedPlannerBlock[]) => void;
+  /** Pulse/shimmer draft (routine + study) blocks while AI Generate runs. */
+  draftGenerating?: boolean;
+  /**
+   * When drafts are present, hide overlapping saved blocks so AI clarify/repack
+   * edits are visible (otherwise old Apply results cover the new dashed plan).
+   */
+  preferDrafts?: boolean;
   /**
    * Plan-tab mode: editable schedule only — no tracked “actual” overlays or toggle.
    * Use the Calendar tab for plan-vs-actual.
@@ -421,6 +430,8 @@ export function PlannerCalendar({
   onViewChange,
   draftBlocks = null,
   onDraftBlocksChange,
+  draftGenerating = false,
+  preferDrafts = false,
   planningOnly = false,
   headerTitle,
   headerBadge,
@@ -467,6 +478,24 @@ export function PlannerCalendar({
   const calendarWrapRef = useRef<HTMLDivElement>(null);
   const dayTrackBodyRef = useRef<HTMLDivElement>(null);
   const hasPaintedRef = useRef(false);
+  /** SoftLand / day-loop wake — Plan day grid scrolls here to the top. */
+  const [wakeHm, setWakeHm] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const loop = await fetchDayLoopMirror();
+        const w = typeof loop?.wake_hm === "string" ? loop.wake_hm.trim() : "";
+        if (!cancelled && /^\d{1,2}:\d{2}$/.test(w)) setWakeHm(w);
+      } catch {
+        /* optional */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
 
   useEffect(() => {
     try {
@@ -677,9 +706,12 @@ export function PlannerCalendar({
   // no JS lane measurement needed for the header axis.
 
   const events: CalendarEvent[] = useMemo(() => {
+    const showDrafts = Boolean(draftBlocks?.length);
+    const hideSavedUnderDrafts = preferDrafts && showDrafts;
     const planned: CalendarEvent[] = effectiveShowPlanned
       ? blocks
           .filter((b) => b.status !== "rolled")
+          .filter((b) => !(hideSavedUnderDrafts && savedCoveredByDrafts(b, draftBlocks)))
           .map((b) => ({
             id: b.id,
             title: eventTitle(b),
@@ -692,7 +724,8 @@ export function PlannerCalendar({
     const draftEvents: CalendarEvent[] = effectiveShowPlanned
       ? (draftBlocks ?? [])
           .filter((b) => b.source !== "existing")
-          .filter((b) => !draftCoveredBySavedBlocks(b, blocks))
+          // When preferDrafts, always show AI drafts — don't let prior Apply hide them.
+          .filter((b) => preferDrafts || !draftCoveredBySavedBlocks(b, blocks))
           .map((b, i) => {
             const start = parseApiDate(b.start_at);
             const end = parseApiDate(b.end_at);
@@ -764,7 +797,17 @@ export function PlannerCalendar({
     }
 
     return [...planned, ...draftEvents, ...actualEvents];
-  }, [blocks, actuals, effectiveShowActual, effectiveShowPlanned, view, draftBlocks, use2dLayer, planningOnly]);
+  }, [
+    blocks,
+    actuals,
+    effectiveShowActual,
+    effectiveShowPlanned,
+    view,
+    draftBlocks,
+    use2dLayer,
+    planningOnly,
+    preferDrafts,
+  ]);
 
   const mergedActuals = useMemo(() => mergeForCalendar(actuals), [actuals]);
 
@@ -792,10 +835,41 @@ export function PlannerCalendar({
     return best;
   }, [actuals, date]);
 
+  /** Wake minute for Plan preview — pin day grid so wake sits at the top. */
+  const wakeScrollMinute = useMemo(() => {
+    const dayK = format(date, "yyyy-MM-dd");
+    // Prefer wake from draft Sleep block ending this morning
+    for (const d of draftBlocks || []) {
+      if (String(d.category || "").toLowerCase() !== "sleep") continue;
+      const end = parseApiDate(d.end_at);
+      if (!Number.isFinite(end.getTime())) continue;
+      if (format(end, "yyyy-MM-dd") !== dayK) continue;
+      return end.getHours() * 60 + end.getMinutes();
+    }
+    if (wakeHm) {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(wakeHm);
+      if (m) {
+        const h = Number(m[1]);
+        const mi = Number(m[2]);
+        if (h <= 23 && mi <= 59) return h * 60 + mi;
+      }
+    }
+    return null;
+  }, [draftBlocks, date, wakeHm]);
+
+  // Plan tab: wake on top (default 06:30 if clocks unknown). Calendar: Amazfit sleep, else wake.
+  const dayScrollMinute = planningOnly
+    ? (wakeScrollMinute ?? sleepScrollMinute ?? 6 * 60 + 30)
+    : (sleepScrollMinute ?? wakeScrollMinute);
+
   const planHourSegs = useMemo(() => {
     if (!use2dLayer || !effectiveShowPlanned) return [];
-    return planBlocksToHourSegs(blocks, date, draftBlocks);
-  }, [use2dLayer, effectiveShowPlanned, blocks, date, draftBlocks]);
+    const saved =
+      preferDrafts && draftBlocks?.length
+        ? blocks.filter((b) => !savedCoveredByDrafts(b, draftBlocks))
+        : blocks;
+    return planBlocksToHourSegs(saved, date, draftBlocks);
+  }, [use2dLayer, effectiveShowPlanned, blocks, date, draftBlocks, preferDrafts]);
 
   const openSegmentPeek = useCallback(
     (
@@ -1055,7 +1129,13 @@ export function PlannerCalendar({
       if (event.isDraft) {
         const color = blockColor(event.resource.category, event.resource.color);
         return {
-          className: ["planner-draft-event", focusClass].filter(Boolean).join(" "),
+          className: [
+            "planner-draft-event",
+            draftGenerating ? "planner-draft-event--generating" : "",
+            focusClass,
+          ]
+            .filter(Boolean)
+            .join(" "),
           style: {
             background: `linear-gradient(135deg, ${color}55, ${color}28)`,
             border: `1.5px dashed ${color}`,
@@ -1077,7 +1157,7 @@ export function PlannerCalendar({
         },
       };
     },
-    [focusedEventId],
+    [focusedEventId, draftGenerating],
   );
 
   const onEventDrop = async ({ event, start, end }: { event: CalendarEvent; start: Date; end: Date }) => {
@@ -1225,6 +1305,7 @@ export function PlannerCalendar({
           day={date}
           blocks={blocks}
           draftBlocks={draftBlocks}
+          preferDrafts={preferDrafts}
           loading={loading}
           error={error}
           onDayChange={(next) => {
@@ -1280,7 +1361,7 @@ export function PlannerCalendar({
       {planningOnly ? (
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-0.5">
           <p className="text-[10px] text-muted-foreground">
-            Drag across minutes in one hour · 1m while creating · click a block to edit
+            Drag across minutes · click a block · long-press to move &amp; edit in Timeline
           </p>
           <div className="flex gap-1.5">
             <button
@@ -1439,6 +1520,8 @@ export function PlannerCalendar({
         data-hour-stretch={hourStretch}
         data-calendar-view={view}
         data-2d-track={use2dLayer ? "1" : "0"}
+        data-draft-generating={draftGenerating ? "1" : "0"}
+        aria-busy={draftGenerating || undefined}
         onClickCapture={(e) => {
           const t = e.target as HTMLElement;
           const gutter = t.closest(".rbc-time-gutter, .planner-day-track__hours") as HTMLElement | null;
@@ -1490,7 +1573,7 @@ export function PlannerCalendar({
                 day={date}
                 height={Math.round(calendarHeight * ((24 + dayLeadHours) / 24))}
                 bodyRef={dayTrackBodyRef}
-                scrollToMinute={sleepScrollMinute}
+                scrollToMinute={dayScrollMinute}
                 leadHours={dayLeadHours}
                 emptyHint={
                   isEmpty ? "Drag across the grid to add a block" : null
@@ -1507,6 +1590,7 @@ export function PlannerCalendar({
                   day={date}
                   slices={hourSlices}
                   planSegs={planHourSegs}
+                  draftGenerating={draftGenerating}
                   focusedPlanId={focusedEventId}
                   containerRef={calendarWrapRef}
                   onSegmentClick={(seg: SessionSegment, hourStart, el) => {
@@ -1542,6 +1626,20 @@ export function PlannerCalendar({
                       setSelected(null);
                     }
                   }}
+                  onPlanSegLongPress={(seg: PlanHourSeg) => {
+                    // Long-press → Timeline edit (drag handle + pencil) for move/edit.
+                    setHourPeek(null);
+                    setSelected(null);
+                    const block = blocks.find((b) => b.id === seg.blockId);
+                    if (block) {
+                      setFocusedEventId(block.id);
+                      onSelectedDayChange?.(startOfDay(new Date(block.start_at)));
+                      setDate(startOfDay(new Date(block.start_at)));
+                    } else {
+                      setFocusedEventId(seg.blockId);
+                    }
+                    setPlanAgendaEdit(true);
+                  }}
                 />
               </PlannerDayTrack>
             ) : (
@@ -1561,15 +1659,23 @@ export function PlannerCalendar({
                 step={step}
                 timeslots={Math.max(1, 60 / step)}
                 scrollToTime={
-                  sleepScrollMinute != null
+                  dayScrollMinute != null && dayScrollMinute >= 0
                     ? new Date(
                         date.getFullYear(),
                         date.getMonth(),
                         date.getDate(),
-                        Math.floor(sleepScrollMinute / 60),
-                        sleepScrollMinute % 60,
+                        Math.floor(dayScrollMinute / 60),
+                        dayScrollMinute % 60,
                       )
-                    : undefined
+                    : wakeScrollMinute != null
+                      ? new Date(
+                          date.getFullYear(),
+                          date.getMonth(),
+                          date.getDate(),
+                          Math.floor(wakeScrollMinute / 60),
+                          wakeScrollMinute % 60,
+                        )
+                      : undefined
                 }
                 allDayMaxRows={0}
                 allDayAccessor={() => false}

@@ -72,6 +72,7 @@ type Props = {
   sleepHours?: number | null;
   sleepScore?: number | null;
   goalsStatus?: GoalsStatusResponse | null;
+  focusProgress?: { target: number; productive: number };
   /**
    * `bar` — classic horizontal strip (calendar / non-home).
    * `rail` — compact equal cells under a mode hero (Home).
@@ -118,7 +119,13 @@ function glanceValues(props: Props) {
     if (!mins.length) return "—";
     return formatHoursMins(Math.max(...mins));
   })();
-  const dailyGoal = goalsStatus?.goals?.[0];
+  const progress = props.focusProgress;
+  const dailyGoal = progress
+    ? progress.target > 0 ? {
+        pct: Math.min(100, Math.floor(progress.productive * 100 / progress.target)),
+        met: progress.productive >= progress.target,
+      } : null
+    : goalsStatus?.goals?.[0];
   const goalPct = dailyGoal?.pct ?? 0;
   const goalMet = dailyGoal?.met ?? false;
 
@@ -233,7 +240,7 @@ export function GlanceBar(props: Props) {
         ) : (
           <RailProgressCell pct={0} fillClass="bg-teal-400/12" barClass="bg-teal-400/40">
             <p className="text-lg font-semibold tabular-nums leading-none text-muted-foreground/50">—</p>
-            <p className="mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">Daily goal</p>
+            <p className="mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">{props.focusProgress?.target === 0 ? "No daily target" : "Daily goal"}</p>
           </RailProgressCell>
         )}
       </div>

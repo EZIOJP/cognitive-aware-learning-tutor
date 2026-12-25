@@ -2,10 +2,13 @@
  * Focus Body care — sit/stand + eye rest + optional attention reader.
  * Client-only timers/notifications; SoftLand/Arm untouched.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Armchair, Eye, Loader2, ScanFace, PersonStanding, Crosshair } from "lucide-react";
 import {
   requestBodyCareCalibrate,
+  setBodyCareCamera,
+  fetchBodyCareMirror,
+  bodyCareMirrorIsLive,
   type BodyCareCalibrateMode,
 } from "../../api/bodyCareClient";
 import {
@@ -14,6 +17,9 @@ import {
   saveBodyCarePrefs,
   type BodyCarePrefs,
 } from "../../lib/bodyCarePrefs";
+import { PhoneLegCamera } from "./PhoneLegCamera";
+import { BodyCarePreview } from "./BodyCarePreview";
+import { HydrationCard } from "./HydrationCard";
 import { focusDataUrl } from "../../utils/focusDataUrl";
 import { isFocusDesktopShell } from "../../utils/focusDesktopShell";
 
@@ -205,6 +211,9 @@ export function BodyCarePanel() {
     distance_proxy?: number | null;
     present?: boolean;
     sit_stand_hint?: string;
+    yaw?: number;
+    pitch?: number;
+    gaze_strength?: number;
     sit_stand_ready?: boolean;
     sit_samples?: number;
     stand_samples?: number;
@@ -212,11 +221,19 @@ export function BodyCarePanel() {
     blink_just_now?: boolean;
     calibrating?: string | null;
     remain_sec?: number;
+    totals?: string;
+    layout?: number[][];
+    profiles?: string[];
+    gaze_status?: string;
+    screen?: string;
     control_port?: number;
     gaze_ready?: boolean;
     gaze_samples?: number;
   } | null>(null);
   const [calBusy, setCalBusy] = useState(false);
+  const [cameraBusy, setCameraBusy] = useState(false);
+  const [cameraMsg, setCameraMsg] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const [calMsg, setCalMsg] = useState<string | null>(null);
 
   const patch = useCallback((partial: Partial<BodyCarePrefs>) => {
@@ -227,11 +244,27 @@ export function BodyCarePanel() {
     });
   }, []);
 
+  const stoppedAt = useRef(0);
+  const controlCamera = async (action: "start" | "stop") => {
+    setCameraBusy(true);
+    setCalMsg(null);
+    setCameraMsg(action === "start" ? "Starting the camera…" : null);
+    if (action === "start") patch({ attentionEnabled: false });
+    const result = await setBodyCareCamera(action);
+    setCameraBusy(false);
+    if (!result.ok) setCameraMsg(result.error ?? "Camera control failed.");
+    else if (action === "stop") {
+      stoppedAt.current = Date.now();
+      setSidecarLive(null);
+      setCameraError(null);
+    }
+  };
+
   const runCalibrate = useCallback(
     async (mode: BodyCareCalibrateMode) => {
       setCalBusy(true);
       setCalMsg(
-        mode === "neutral"
+        mode.startsWith("screen") ? "Look at the centre of the selected display for 6 seconds." : mode === "neutral"
           ? "Hold a neutral gaze ~12s…"
           : mode === "sit"
             ? "Sit still ~4s…"
@@ -244,8 +277,7 @@ export function BodyCarePanel() {
         return;
       }
       setCalMsg(`Running ${mode}…`);
-      // Mirror poll will clear busy when calibrating ends.
-      window.setTimeout(() => setCalBusy(false), mode === "neutral" ? 13_000 : 5_000);
+      window.setTimeout(() => setCalBusy(false), mode === "neutral" ? 13_000 : mode.startsWith("screen") ? 7_000 : 5_000);
     },
     [sidecarLive?.control_port],
   );
@@ -281,76 +313,47 @@ export function BodyCarePanel() {
     };
   }, []);
 
-  // Sidecar live strip (prefs + readout only — BodyCareRuntime owns nudges).
+  // BodyCareRuntime uses the same mirror for reminders.
   useEffect(() => {
     let cancelled = false;
     const pull = async () => {
-      try {
-        const res = await fetch(`${focusDataUrl("body_care.json")}?t=${Date.now()}`, {
-          cache: "no-store",
-        });
-        if (!res.ok || cancelled) {
-          if (!cancelled && !res.ok) setSidecarLive(null);
-          return;
-        }
-        const j = (await res.json()) as {
-          sample?: {
-            attention_pct?: number;
-            posture_score?: number;
-            distance_proxy?: number | null;
-            present?: boolean;
-            sit_stand_hint?: string;
-            sit_stand_ready?: boolean;
-            blink_rate?: number;
-            blink_just_now?: boolean;
-            calibrating?: string | null;
-          };
-          calibration?: {
-            sit_stand_ready?: boolean;
-            sit_samples?: number;
-            stand_samples?: number;
-            ready?: boolean;
-            samples?: number;
-          };
-          control?: {
-            port?: number;
-            calibrating?: string | null;
-            remain_sec?: number;
-            sit_stand_ready?: boolean;
-            sit_samples?: number;
-            stand_samples?: number;
-            gaze_ready?: boolean;
-            gaze_samples?: number;
-          };
-          updated_at?: string;
-        };
-        if (cancelled) return;
-        const live = j.sample
-          ? {
-              ...j.sample,
-              sit_stand_ready:
-                j.control?.sit_stand_ready ??
-                j.sample.sit_stand_ready ??
-                j.calibration?.sit_stand_ready,
-              sit_samples: j.control?.sit_samples ?? j.calibration?.sit_samples,
-              stand_samples: j.control?.stand_samples ?? j.calibration?.stand_samples,
-              calibrating: j.control?.calibrating ?? j.sample.calibrating,
-              remain_sec: j.control?.remain_sec,
-              control_port: j.control?.port,
-              gaze_ready: j.control?.gaze_ready ?? j.calibration?.ready,
-              gaze_samples: j.control?.gaze_samples ?? j.calibration?.samples,
-            }
-          : null;
-        setSidecarLive(live);
-        if (live && !live.calibrating) {
-          setCalBusy(false);
-        }
-      } catch {
-        if (!cancelled) setSidecarLive(null);
+      const mirror = await fetchBodyCareMirror();
+      if (cancelled) return;
+      const control = mirror?.control;
+      const sample = mirror?.sample;
+      const live = bodyCareMirrorIsLive(mirror) && Date.parse(mirror?.updated_at ?? "") > stoppedAt.current && sample;
+      setCameraError(control?.camera_state === "unavailable" ? control.last_error ?? "Camera unavailable." : null);
+      if (!live) {
+        setSidecarLive(null);
+        return;
+      }
+      setCameraMsg(null);
+      const duration = (seconds = 0) => {
+        const n = Math.floor(seconds);
+        return Math.floor(n/3600) + "h " + Math.floor(n%3600/60) + "m " + n%60 + "s";
+      };
+      setSidecarLive({
+        layout: mirror?.calibration?.layout,
+        profiles: mirror?.calibration?.profiles,
+        totals: mirror?.day ? "Today · Sitting " + duration(mirror.day.sit_hint_sec) +
+          " · Standing " + duration(mirror.day.stand_hint_sec) : undefined,
+        ...sample,
+        sit_stand_ready: control?.sit_stand_ready ?? sample.sit_stand_ready,
+        sit_samples: control?.sit_samples,
+        stand_samples: control?.stand_samples,
+        calibrating: control?.calibrating ?? sample.calibrating,
+        remain_sec: control?.remain_sec,
+        control_port: control?.port,
+        gaze_ready: control?.gaze_ready,
+        gaze_samples: control?.gaze_samples,
+      });
+      if (control?.last_ok || control?.last_error) {
+        setCalBusy(false);
+        setCalMsg(control.last_error || `Calibration saved (${control.last_ok}).`);
       }
     };
     void pull();
-    const id = window.setInterval(() => void pull(), 4_000);
+    const id = window.setInterval(() => void pull(), 2_000);
     return () => {
       cancelled = true;
       window.clearInterval(id);
@@ -378,8 +381,7 @@ export function BodyCarePanel() {
             <PersonStanding size={14} /> Body care
           </h3>
           <p className="mt-1 text-[11px] text-muted-foreground leading-relaxed max-w-lg">
-            Sit/stand + eye rest run in the background (BodyCareRuntime). Opt-in webcam or the
-            Python body-care sidecar adds posture/attention. Does not touch SoftLand or Arm.
+            Sit/stand and eye-rest reminders run while CALT is open. Turn on the laptop camera to add posture and gaze estimates.
           </p>
           <p className="mt-1 text-[11px] text-sky-300/90">{summary}</p>
           {sidecarLive ? (
@@ -395,14 +397,19 @@ export function BodyCarePanel() {
               {typeof sidecarLive.distance_proxy === "number"
                 ? ` · dist ~${sidecarLive.distance_proxy.toFixed(2)}`
                 : ""}
+              {sidecarLive.present && typeof sidecarLive.yaw === "number" && typeof sidecarLive.pitch === "number"
+                ? " · head yaw " + Math.round(sidecarLive.yaw) + "° / pitch " + Math.round(sidecarLive.pitch) + "°"
+                : ""}
+              {sidecarLive.present && typeof sidecarLive.gaze_strength === "number"
+                ? " · gaze " + Math.round(sidecarLive.gaze_strength * 100) + "%"
+                : ""}
               {typeof sidecarLive.blink_rate === "number"
                 ? ` · blink ${Math.round(sidecarLive.blink_rate)}/m${
                     sidecarLive.blink_just_now ? " *" : ""
                   }`
                 : ""}
-              {sidecarLive.sit_stand_hint && sidecarLive.sit_stand_hint !== "unknown"
-                ? ` · ${sidecarLive.sit_stand_hint}`
-                : ""}
+              {sidecarLive.sit_stand_hint === "sit" ? " · sitting" :
+                sidecarLive.sit_stand_hint === "stand" ? " · standing" : " · sit/stand unknown"}
               {sidecarLive.calibrating
                 ? ` · cal ${sidecarLive.calibrating}${
                     typeof sidecarLive.remain_sec === "number"
@@ -413,8 +420,7 @@ export function BodyCarePanel() {
             </p>
           ) : (
             <p className="mt-1 text-[10px] text-muted-foreground/80">
-              Sidecar offline — Human.js fallback when attention is on. Run{" "}
-              <span className="font-mono">scripts\run\run_bodycare_sidecar.bat</span>
+              Camera off. Use Start camera to check the laptop webcam.
             </p>
           )}
         </div>
@@ -432,18 +438,42 @@ export function BodyCarePanel() {
       <div className="rounded-xl border border-border/50 bg-background/30 p-3 space-y-3">
         <div className="flex items-center gap-2 text-sm">
           <Crosshair size={15} className="text-emerald-300/90" />
-          Recalibrate (sidecar)
+          Laptop camera and calibration
         </div>
+        <div className="flex flex-wrap items-center gap-2 pl-6">
+          <button type="button" disabled={cameraBusy || Boolean(sidecarLive)}
+            onClick={() => void controlCamera("start")}
+            className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Start camera</button>
+          <button type="button" disabled={cameraBusy || (!sidecarLive && !cameraMsg && !cameraError)}
+            onClick={() => void controlCamera("stop")}
+            className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Stop camera</button>
+          {(cameraError || cameraMsg) && <span className="text-xs text-muted-foreground" role="status">{cameraError || cameraMsg}</span>}
+        </div>
+        {sidecarLive?.totals && <div className="text-xs tabular-nums text-center">{sidecarLive.totals}</div>}
+        {sidecarLive && (sidecarLive.layout?.length ?? 0) > 1 && <div className="space-y-2 rounded-lg border border-border/50 p-3 text-xs">
+          <div className="flex flex-wrap justify-between gap-2">
+            <strong>Screen gaze</strong>
+            <span className="text-teal-300">{sidecarLive.calibrating || (sidecarLive.screen ? "Likely " + (["left","centre","right"][Number(sidecarLive.screen.slice(6))-1]) : sidecarLive.gaze_status || "Waiting")}</span>
+          </div>
+          <p className="text-muted-foreground">Choose a screen, then look at its centre for 6 seconds. Repeat for each display. Keep your normal seated position.</p>
+          <div className="flex flex-wrap gap-2">{sidecarLive.layout?.slice(0,3).map(([w,h],i) =>
+            <button key={i} type="button" disabled={calBusy || !!sidecarLive.calibrating}
+              onClick={() => void runCalibrate(`screen${i+1}`)}
+              className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 disabled:opacity-50">
+              <span className="rounded-sm border border-sky-300" style={{width:h>w?11:22,height:h>w?20:13}}/>
+              {sidecarLive.layout?.length === 3 ? ["Left","Centre","Right"][i] : "Display "+(i+1)}
+              {sidecarLive.profiles?.includes("screen"+(i+1)) ? " ✓" : ""}
+            </button>)}</div>
+        </div>}
+        {sidecarLive && <PhoneLegCamera port={sidecarLive.control_port || 8766} />}
+        <BodyCarePreview layout={sidecarLive?.layout} screen={sidecarLive?.screen} port={sidecarLive ? sidecarLive.control_port || 8766 : undefined} />
         <p className="text-[10px] text-muted-foreground leading-relaxed pl-6">
-          Sidecar must be running. Gaze ~12s (eyes open, look at screen). Sit then Stand ~4s each
-          (same screen angle).{" "}
-          {sidecarLive
-            ? `Gaze ${sidecarLive.gaze_ready ? "ready" : `${sidecarLive.gaze_samples ?? 0}/15`} · sit ${
-                sidecarLive.sit_samples ?? 0
-              }/6 · stand ${sidecarLive.stand_samples ?? 0}/6${
-                sidecarLive.sit_stand_ready ? " · sit/stand ready" : ""
-              }`
-            : "Start scripts\\run\\run_bodycare_sidecar.bat first."}
+          Keep the laptop lid fixed. Sit normally for Sit pose, then stand for Stand pose (4s each). Single-screen gaze takes 12s.{" "}
+          {sidecarLive && <span className="text-sky-300">
+            {(sidecarLive.sit_samples ?? 0) >= 6 ? "Sit saved" : "Sit needed"} ·{" "}
+            {(sidecarLive.stand_samples ?? 0) >= 6 ? "Stand saved" : "Stand needed"} ·{" "}
+            {sidecarLive.gaze_ready ? "Gaze ready" : "Gaze optional"}
+          </span>}
         </p>
         <div className="flex flex-wrap gap-2 pl-6">
           <button
@@ -452,7 +482,7 @@ export function BodyCarePanel() {
             onClick={() => void runCalibrate("neutral")}
             className="rounded-lg border border-border/50 bg-background/40 px-3 py-1.5 text-xs hover:bg-accent/40 disabled:opacity-40"
           >
-            Gaze
+            Single-screen gaze
           </button>
           <button
             type="button"
@@ -477,6 +507,8 @@ export function BodyCarePanel() {
           ) : null}
         </div>
       </div>
+
+      <HydrationCard />
 
       <div className="rounded-xl border border-border/50 bg-background/30 p-3 space-y-3">
         <div className="flex items-center justify-between gap-3">

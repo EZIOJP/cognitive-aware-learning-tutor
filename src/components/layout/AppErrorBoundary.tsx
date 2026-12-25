@@ -2,23 +2,65 @@ import React from "react";
 import { reportClientLog } from "../../api/systemClient";
 import { copyClientErrorLog } from "../../lib/clientErrorLog";
 
+const CHUNK_RELOAD_KEY = "calt_chunk_reload_at";
+
+function isStaleChunkError(error: Error | null | undefined): boolean {
+  const msg = String(error?.message || "");
+  return (
+    msg.includes("Failed to fetch dynamically imported module") ||
+    msg.includes("Importing a module script failed") ||
+    msg.includes("error loading dynamically imported module") ||
+    error?.name === "ChunkLoadError"
+  );
+}
+
+function tryReloadForStaleChunk(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
+    const now = Date.now();
+    if (now - last > 10_000) {
+      sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    if (tryReloadForStaleChunk()) {
+      event.preventDefault();
+    }
+  });
+}
+
 type Props = {
   children: React.ReactNode;
 };
 
 type State = {
   error: Error | null;
+  reloading: boolean;
   copyStatus: string | null;
 };
 
 export class AppErrorBoundary extends React.Component<Props, State> {
-  state: State = { error: null, copyStatus: null };
+  state: State = { error: null, reloading: false, copyStatus: null };
 
   static getDerivedStateFromError(error: Error): Partial<State> {
-    return { error };
+    return { error, reloading: isStaleChunkError(error) };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
+    if (isStaleChunkError(error) && tryReloadForStaleChunk()) {
+      return;
+    }
+    if (this.state.reloading) {
+      this.setState({ reloading: false });
+    }
     reportClientLog({
       level: "error",
       message: error.message,
@@ -28,6 +70,14 @@ export class AppErrorBoundary extends React.Component<Props, State> {
   }
 
   render() {
+    if (this.state.reloading) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center gap-2 p-6 bg-background text-foreground">
+          <p className="text-sm font-medium">Updating UI…</p>
+          <p className="text-xs text-muted-foreground">Loading the latest app bundle.</p>
+        </div>
+      );
+    }
     if (this.state.error) {
       return (
         <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-6 bg-background text-foreground">

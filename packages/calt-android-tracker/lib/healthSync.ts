@@ -36,12 +36,23 @@ function todayLocal(): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Prefer Focus wearables hub :8765; never rewrite hub → Study :8000. */
+function resolveIngestBase(raw: string): string {
+  const cleaned = (raw || "").replace(/\/$/, "");
+  if (!cleaned) return "http://127.0.0.1:8765";
+  // Study API also mounts wearables, but Focus SoT is the hub.
+  if (cleaned.endsWith(":8000")) {
+    return cleaned.replace(/:8000$/, ":8765");
+  }
+  return cleaned;
+}
+
 export async function postHealthRecords(
   records: HcRecord[],
-  opts?: { localDate?: string; baseUrl?: string; wearableKey?: string }
+  opts?: { localDate?: string; baseUrl?: string; wearableKey?: string; source?: string }
 ): Promise<{ ok: boolean; categories?: { present?: string[]; count?: number }; detail?: string }> {
   const s = await loadSettings();
-  const base = (opts?.baseUrl || s.baseUrl || "").replace(/\/$/, "").replace(":8765", ":8000");
+  const base = resolveIngestBase(opts?.baseUrl || s.baseUrl || "");
   const key = opts?.wearableKey || s.wearableKey || "calt-local-wearables";
   const res = await fetch(`${base}/api/wearables/zepp`, {
     method: "POST",
@@ -51,7 +62,8 @@ export async function postHealthRecords(
       "X-CALT-Wearable-Key": key,
     },
     body: JSON.stringify({
-      source: "health_connect",
+      // Amazfit → Google Fit → Health Connect lands as google_fit-compatible HC records.
+      source: opts?.source || "google_fit",
       local_date: opts?.localDate || todayLocal(),
       health_connect_records: records,
     }),
@@ -195,20 +207,21 @@ export async function syncHealthConnectToPc(): Promise<{
     return {
       ok: false,
       detail:
-        "Health Connect native module unavailable. Use a prebuild APK, or keep CALT Sync on the watch.",
+        "Health Connect native module unavailable. Build a prebuild APK (expo prebuild + react-native-health-connect). Expo Go cannot read Fit/HC.",
     };
   }
   if (!records.length) {
     return {
       ok: false,
-      detail: "No Health Connect samples for today (check Zepp → Health Connect sharing).",
+      detail:
+        "No samples today. Enable Amazfit/Zepp → Google Fit, then Google Fit → Health Connect sharing, then retry.",
     };
   }
-  const res = await postHealthRecords(records);
+  const res = await postHealthRecords(records, { source: "google_fit" });
   if (!res.ok) return { ok: false, detail: res.detail || "ingest failed" };
   return {
     ok: true,
-    detail: `Synced ${records.length} record(s)`,
+    detail: `Synced ${records.length} Fit/HC record(s) → Focus hub`,
     count: records.length,
     categories: res.categories?.present,
   };

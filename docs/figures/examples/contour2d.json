@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "type": "contour2d",
+  "caption": "Gradient descent walks downhill on a bowl-shaped loss.",
+  "view": { "x": [-4, 4], "y": [-4, 4] },
+  "base": ["contours"],
+  "quad": {
+    "A": [[1, 0], [0, 4]],
+    "g": [0, 0],
+    "c": 0,
+    "descent": { "start": [3, 2.5], "lr": 0.15, "n": 12 }
+  },
+  "steps": [
+    { "say": "This heat map is the loss. Darker means lower, and the lowest point is the bottom of the bowl.", "hold": 0.8 },
+    { "say": "Starting from a random guess, each step moves against the gradient.", "show": ["contours", "path"], "set": { "path_upto": 13 }, "hold": 1.0 },
+    { "say": "The steps get smaller as the slope flattens.", "hold": 0.8 }
+  ],
+  "points": [{ "id": "min", "at": [0, 0], "label": "min" }]
+}

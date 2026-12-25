@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "vectors3d",
+  "caption": "The cross product of two vectors is perpendicular to the plane they span.",
+  "view": { "x": [-3, 3], "y": [-3, 3] },
+  "camera": { "yaw": 35, "pitch": 25 },
+  "base": ["axes"],
+  "plane3d": { "normal": [0, 0, 1], "d": 0 },
+  "vectors": [
+    { "id": "u", "from": [0, 0, 0], "v": [2, 0.4, 1.2], "label": "u" },
+    { "id": "w", "from": [0, 0, 0], "v": [-0.3, 2, 0.6], "label": "w" }
+  ],
+  "steps": [
+    { "say": "Start with the xy plane and the first vector u, with its shadow projected onto the floor.", "show": ["axes", "plane", "vectors", "proj"], "set": { "reveal": 1 }, "highlight": "u", "hold": 0.8 },
+    { "say": "Add the second vector w. Together they span a tilted plane.", "set": { "reveal": 2, "camera.yaw": 65 }, "highlight": "w", "hold": 0.8 },
+    { "say": "Their cross product points perpendicular to both, and rotating the camera makes the right angle clear.", "show": ["axes", "plane", "vectors", "proj", "cross"], "set": { "camera.yaw": 110, "camera.pitch": 30 }, "hold": 1.0 }
+  ]
+}

@@ -128,9 +128,28 @@ def export_questions_json(
     }
 
 
+@router.get("/questions/topics")
+def list_question_topics(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    from sqlalchemy import func
+
+    rows = (
+        db.query(MathQuestion.topic, func.count(MathQuestion.id))
+        .filter(MathQuestion.is_active == True)
+        .group_by(MathQuestion.topic)
+        .order_by(MathQuestion.topic)
+        .all()
+    )
+    return {"topics": [{"topic": t, "count": int(c)} for t, c in rows]}
+
+
 @router.get("/questions")
 def list_questions(
     topic: str | None = None,
+    search: str | None = None,
+    source: str | None = None,
     limit: int = Query(50, le=500),
     offset: int = 0,
     db: Session = Depends(get_db),
@@ -139,15 +158,30 @@ def list_questions(
     q = db.query(MathQuestion).filter(MathQuestion.is_active == True)
     if topic:
         q = q.filter(MathQuestion.topic == topic)
+    if source:
+        q = q.filter(MathQuestion.source == source)
+    if search and search.strip():
+        needle = f"%{search.strip()}%"
+        q = q.filter(
+            MathQuestion.prompt.ilike(needle)
+            | MathQuestion.topic.ilike(needle)
+            | MathQuestion.explanation.ilike(needle)
+        )
     total = q.count()
-    rows = q.order_by(MathQuestion.id).offset(offset).limit(limit).all()
+    rows = q.order_by(MathQuestion.id.desc()).offset(offset).limit(limit).all()
     return {
         "questions": [
             {
                 "id": r.id,
                 "topic": r.topic,
                 "prompt": r.prompt,
+                "expected_answer": r.expected_answer,
+                "explanation": r.explanation,
+                "latex": r.latex,
                 "difficulty": r.difficulty,
+                "answer_format": r.answer_format,
+                "tags": json.loads(r.tags_json or "[]"),
+                "source": r.source,
                 "external_id": r.external_id,
             }
             for r in rows
@@ -156,15 +190,158 @@ def list_questions(
     }
 
 
+class CustomQuestionIn(BaseModel):
+    topic: str = Field(..., min_length=1, max_length=120)
+    prompt: str = Field(..., min_length=1)
+    expected_answer: str = ""
+    explanation: str | None = None
+    latex: str | None = None
+    difficulty: int = Field(default=1, ge=1, le=5)
+    answer_format: str = "symbolic"
+    tags: list[str] = Field(default_factory=list)
+    source: str = "custom"
+
+
+def _append_custom_bank_json(row: MathQuestion) -> None:
+    """Mirror custom/agent-authored questions to data/questions/math/custom/custom_bank.json."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "data" / "questions" / "math" / "custom"
+    root.mkdir(parents=True, exist_ok=True)
+    bank_file = root / "custom_bank.json"
+    existing: dict[str, Any] = {"format_version": 1, "source": "custom", "questions": []}
+    if bank_file.exists():
+        try:
+            loaded = json.loads(bank_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("questions"), list):
+                existing = loaded
+        except Exception:
+            pass
+    entry = {
+        "external_id": row.external_id or f"custom-{row.id}",
+        "topic": row.topic,
+        "prompt": row.prompt,
+        "expected_answer": row.expected_answer,
+        "explanation": row.explanation,
+        "latex": row.latex,
+        "difficulty": row.difficulty,
+        "answer_format": row.answer_format,
+        "tags": json.loads(row.tags_json or "[]"),
+        "source": row.source or "custom",
+    }
+    qs = [q for q in existing["questions"] if q.get("external_id") != entry["external_id"]]
+    qs.append(entry)
+    existing["questions"] = qs
+    bank_file.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+@router.post("/questions")
+def create_custom_question(
+    body: CustomQuestionIn,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """Create a custom math question in the DB and mirror it to data/questions/math/custom/."""
+    import uuid
+
+    ext_id = f"custom-{uuid.uuid4().hex[:10]}"
+    row = MathQuestion(
+        external_id=ext_id,
+        topic=body.topic.strip(),
+        prompt=body.prompt.strip(),
+        expected_answer=(body.expected_answer or "").strip(),
+        explanation=(body.explanation or "").strip() or None,
+        latex=(body.latex or "").strip() or None,
+        difficulty=body.difficulty,
+        answer_format=body.answer_format or "symbolic",
+        tags_json=json.dumps(body.tags),
+        metadata_json="{}",
+        source=body.source or "custom",
+        is_active=True,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    try:
+        _append_custom_bank_json(row)
+    except Exception:
+        pass
+    return {
+        "question": {
+            "id": row.id,
+            "external_id": row.external_id,
+            "topic": row.topic,
+            "prompt": row.prompt,
+            "expected_answer": row.expected_answer,
+            "explanation": row.explanation,
+            "latex": row.latex,
+            "difficulty": row.difficulty,
+            "answer_format": row.answer_format,
+            "tags": body.tags,
+            "source": row.source,
+        }
+    }
+
+
+@router.put("/questions/{question_id}")
+def update_custom_question(
+    question_id: int,
+    body: CustomQuestionIn,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    row = db.get(MathQuestion, question_id)
+    if not row or not row.is_active:
+        raise HTTPException(status_code=404, detail="Question not found")
+    row.topic = body.topic.strip()
+    row.prompt = body.prompt.strip()
+    row.expected_answer = (body.expected_answer or "").strip()
+    row.explanation = (body.explanation or "").strip() or None
+    row.latex = (body.latex or "").strip() or None
+    row.difficulty = body.difficulty
+    row.answer_format = body.answer_format or "symbolic"
+    row.tags_json = json.dumps(body.tags)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    try:
+        if (row.source or "").startswith("custom") or (row.source or "").startswith("agent"):
+            _append_custom_bank_json(row)
+    except Exception:
+        pass
+    return {"question": {"id": row.id, "topic": row.topic, "prompt": row.prompt}}
+
+
+@router.post("/questions/import/custom", response_model=MathImportResult)
+def import_custom_questions_json(
+    body: dict[str, Any],
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """User-accessible JSON import into the math question bank."""
+    items, parse_errors = parse_import_payload(body)
+    if not items:
+        raise HTTPException(status_code=400, detail=parse_errors or ["No valid questions"])
+    result = upsert_questions(
+        db,
+        items,
+        default_source=(body.get("source") if isinstance(body, dict) else None) or "custom_import",
+    )
+    result.errors = parse_errors + result.errors
+    return result
+
+
 @router.delete("/questions/{question_id}")
 def delete_question(
     question_id: int,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    user: User = Depends(get_current_user),
 ):
     row = db.get(MathQuestion, question_id)
     if not row:
         raise HTTPException(status_code=404, detail="Question not found")
+    if not _user_is_admin(user) and not (row.source or "").startswith(("custom", "agent")):
+        raise HTTPException(status_code=403, detail="Only admins can delete built-in questions")
     row.is_active = False
     db.commit()
     return {"deleted": question_id, "soft": True}
@@ -976,3 +1153,43 @@ def train_reload_model(
     info = reload_texteller_stack()
     finetuned = bool(info.get("finetuned"))
     return TrainReloadModelOut(model_id=str(info["model_id"]), finetuned=finetuned)
+
+
+# --- Consolidated /api/math/* aliases for legacy /math/* routes in backend/vocab/routes.py ---
+
+@router.get("/mastery")
+def api_math_mastery(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from backend.vocab.routes import math_mastery
+
+    return math_mastery(db=db, user=user)
+
+
+@router.get("/sessions")
+def api_math_sessions(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from backend.vocab.routes import math_sessions
+
+    return math_sessions(db=db, user=user)
+
+
+@router.get("/practice/next")
+def api_math_practice_next(
+    topic: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.vocab.routes import next_math_problem
+
+    return next_math_problem(topic=topic, db=db, user=user)
+
+
+@router.post("/practice/submit")
+def api_math_practice_submit(
+    body: dict[str, Any],
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.vocab.routes import MathAttemptBody, submit_math_attempt
+
+    parsed = MathAttemptBody.model_validate(body)
+    return submit_math_attempt(body=parsed, db=db, user=user)
+

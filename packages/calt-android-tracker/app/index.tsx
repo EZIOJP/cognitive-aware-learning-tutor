@@ -202,10 +202,11 @@ export default function TrackerScreen() {
           </View>
 
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Health Connect → PC</Text>
+            <Text style={styles.cardTitle}>Google Fit → Focus</Text>
             <Text style={styles.muted}>
-              Pulls phone Health Connect (Zepp/Fit if shared) into the same wearable DB. Needs a
-              prebuild APK for native reads; Expo Go falls back to a clear error.
+              Amazfit already syncs to Google Fit. This reads Fit via Health Connect and POSTs to
+              the Focus hub (:8765). Needs a prebuild APK (not Expo Go). Set Server to
+              http://<PC-LAN-IP>:8765.
             </Text>
             <Pressable
               style={styles.btn}
@@ -228,7 +229,7 @@ export default function TrackerScreen() {
                 }
               }}
             >
-              <Text style={styles.btnText}>Sync Health Connect</Text>
+              <Text style={styles.btnText}>Sync Google Fit / Health Connect</Text>
             </Pressable>
           </View>
 

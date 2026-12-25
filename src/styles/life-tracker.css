@@ -12,7 +12,7 @@
 }
 
 .life-tracker-shell {
-  padding: clamp(1.25rem, 3vw, 2.6rem);
+  padding: clamp(1rem, 1.8vw, 1.75rem);
 }
 
 .life-tracker-hero {

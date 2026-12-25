@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import {
   CircleUserRound,
   Database,
+  GraduationCap,
   LayoutDashboard,
   Palette,
   Settings2,
@@ -17,6 +18,7 @@ import { BlocksBoardPanel } from "../../BlocksBoardPanel";
 import { EnforcerWriteGate, useEnforcerReachability } from "../../EnforcerWriteGate";
 import { FocusPerfReviewPanel } from "../../FocusPerfReviewPanel";
 import { FocusAiStatusChip } from "../../FocusAiStatusChip";
+import { FOCUS_LOCAL_LLM_HARD_OFF } from "../../../../lib/focusLocalLlmOff";
 import { UnlockGuidePanel } from "../../UnlockGuidePanel";
 import { FocusSleeperPanel } from "../../FocusSleeperPanel";
 import { GameSessionPanel } from "../../GameSessionPanel";
@@ -43,6 +45,7 @@ export type SettingsSectionId =
   | "unlock"
   | "day"
   | "appearance"
+  | "learning"
   | "profile"
   | "data"
   | "advanced"
@@ -60,6 +63,7 @@ type NavId =
   | "unlock"
   | "day"
   | "appearance"
+  | "learning"
   | "profile"
   | "data"
   | "advanced";
@@ -70,6 +74,7 @@ const NAV: { id: NavId; label: string; blurb: string; Icon: LucideIcon }[] = [
   { id: "unlock", label: "Unlock", blurb: "Free time types", Icon: Unlock },
   { id: "day", label: "Day", blurb: "Body, sleep, ZeppBridge, plan", Icon: SunMedium },
   { id: "appearance", label: "Appearance", blurb: "Theme, UI, sidebar look", Icon: Palette },
+  { id: "learning", label: "Learning", blurb: "MathCanvas OCR, AI, notes", Icon: GraduationCap },
   { id: "profile", label: "Profile", blurb: "Name, email, notes", Icon: CircleUserRound },
   { id: "data", label: "Data", blurb: "Export, import, update", Icon: Database },
   { id: "advanced", label: "Advanced", blurb: "AI, remote, tools", Icon: Settings2 },
@@ -200,7 +205,7 @@ function LiveStatusStrip({ className = "" }: { className?: string }) {
       >
         {enfLabel}
       </span>
-      <FocusAiStatusChip ping compact />
+      {!FOCUS_LOCAL_LLM_HARD_OFF && <FocusAiStatusChip ping compact />}
       {productiveMin != null ? (
         <span className="ml-auto text-[#E8E6DF]">
           Today {productiveMin}
@@ -268,6 +273,13 @@ function OverviewSection({ onJump }: { onJump: (id: SettingsSectionId) => void }
           title="Appearance"
           blurb="Theme, light/dark, surfaces, sidebar title."
           onClick={() => onJump("appearance")}
+        />
+        <JumpCard
+          kicker="Study"
+          Icon={GraduationCap}
+          title="Learning"
+          blurb="MathCanvas OCR, AI tutor, note rules, question import/export."
+          onClick={() => onJump("learning")}
         />
         <JumpCard
           kicker="You"
@@ -417,6 +429,7 @@ type MakeSettingsAppProps = {
   onSectionChange?: (id: SettingsSectionId) => void;
   onPolicySaved?: () => void;
   dayContent?: ReactNode;
+  learningContent?: ReactNode;
   profileContent?: ReactNode;
   dataContent?: ReactNode;
   advancedContent?: ReactNode;
@@ -440,6 +453,7 @@ function navHighlight(section: SettingsSectionId): NavId {
     return "blocks";
   if (section === "day" || section === "tools" || section === "more") return "day";
   if (section === "appearance") return "appearance";
+  if (section === "learning") return "learning";
   if (section === "profile") return "profile";
   if (section === "data") return "data";
   if (section === "advanced" || section === "productive") return "advanced";
@@ -468,6 +482,7 @@ export default function MakeSettingsApp({
   onSectionChange,
   onPolicySaved,
   dayContent,
+  learningContent,
   profileContent,
   dataContent,
   advancedContent,
@@ -524,6 +539,14 @@ export default function MakeSettingsApp({
         <div className="mt-6 gloss-panel rounded-xl border border-border/50 p-5">
           <SidebarTitleStickerPanel />
         </div>
+      </div>
+    ) : highlight === "learning" ? (
+      <div>
+        <SectionHeader
+          title="Learning & MathCanvas"
+          description="Unified sharp-volta OCR/VRAM controls, AI tutor & LearnHarness providers, shared Notes rules, and Question Bank import/export."
+        />
+        {learningContent}
       </div>
     ) : highlight === "profile" ? (
       <div>
@@ -620,6 +643,7 @@ export function parseSettingsSection(raw: string | null): SettingsSectionId {
     "unlock",
     "day",
     "appearance",
+    "learning",
     "profile",
     "data",
     "advanced",
@@ -627,6 +651,7 @@ export function parseSettingsSection(raw: string | null): SettingsSectionId {
   if (known.includes(id as SettingsSectionId)) return id as SettingsSectionId;
 
   // Legacy hub / Make rail ids
+  if (id === "math" || id === "ocr" || id === "notes" || id === "study") return "learning";
   if (id === "now" || id === "focus" || id === "enforcer") return "unlock";
   if (id === "rules" || id === "policy" || id === "schedules") return "sites";
   if (

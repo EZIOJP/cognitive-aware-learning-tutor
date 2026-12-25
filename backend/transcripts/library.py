@@ -41,10 +41,14 @@ def note_storage_path(row: LectureNote) -> str:
     return (row.relative_path or row.filename or "").replace("\\", "/")
 
 
+_LIBRARY_EXTS = frozenset({".md", ".markdown", ".txt", ".pdf"})
+
+
 def is_indexable_library_note(relative_path: str) -> bool:
-    """Lecture library UI/search — skip meta/rules folder under data/notes/rules/."""
+    """Lecture library UI/search — include .md/.txt/.pdf, skip meta/rules folder."""
     rel = relative_path.replace("\\", "/").lstrip("/")
-    if not rel.lower().endswith(".md"):
+    ext = Path(rel).suffix.lower()
+    if ext not in _LIBRARY_EXTS:
         return False
     if rel.startswith(f"{NOTES_RULES_DIRNAME}/"):
         return False
@@ -57,7 +61,7 @@ def list_disk_folders() -> list[str]:
 
 
 def _scan_notes_disk() -> tuple[set[str], list[tuple[str, float]]]:
-    """One filesystem walk: folder paths + indexable markdown (rel, mtime)."""
+    """One filesystem walk: folder paths + indexable notes (.md/.txt/.pdf) (rel, mtime)."""
     NOTES_DIR.mkdir(parents=True, exist_ok=True)
     folders: set[str] = set()
     mds: list[tuple[str, float]] = []
@@ -71,7 +75,7 @@ def _scan_notes_disk() -> tuple[set[str], list[tuple[str, float]]]:
                 parts = rel.split("/")
                 for i in range(1, len(parts)):
                     folders.add("/".join(parts[:i]))
-            elif p.is_file() and p.suffix.lower() == ".md":
+            elif p.is_file() and p.suffix.lower() in _LIBRARY_EXTS:
                 rel = p.relative_to(NOTES_DIR).as_posix()
                 if not is_indexable_library_note(rel):
                     continue
@@ -147,6 +151,16 @@ def sync_disk_notes_for_user(db: Session, user_id: int, *, force: bool = False) 
     if not force and (now - last) < _SYNC_MIN_INTERVAL_S:
         return 0
 
+    # Prune ghost DB rows whose file no longer exists on disk (or lives under rules/)
+    pruned = 0
+    for row in list(db.query(LectureNote).filter(LectureNote.user_id == user_id).all()):
+        rel = note_storage_path(row)
+        if not rel or not is_indexable_library_note(rel) or not (NOTES_DIR / rel).is_file():
+            db.delete(row)
+            pruned += 1
+    if pruned:
+        db.commit()
+
     indexed_global = {
         (r.relative_path or r.filename or "").replace("\\", "/")
         for r in db.query(LectureNote).all()
@@ -205,8 +219,10 @@ def build_library_tree(db: Session, user_id: int) -> dict[str, Any]:
     files_by_folder: dict[str, list[dict[str, Any]]] = {}
     indexed: set[str] = set()
     for row in rows:
-        folder = normalize_folder_path(row.folder_path or "")
         rel = note_storage_path(row)
+        if not rel or not is_indexable_library_note(rel) or not (NOTES_DIR / rel).is_file():
+            continue
+        folder = normalize_folder_path(row.folder_path or "")
         indexed.add(rel)
         files_by_folder.setdefault(folder, []).append(
             {

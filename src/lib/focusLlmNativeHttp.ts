@@ -4,6 +4,8 @@
  * calt_focus proxies allowlisted URLs without SoftLand/Arm involvement.
  */
 
+import { FOCUS_LOCAL_LLM_HARD_OFF, isLocalQwenOrJarvisUrl } from "./focusLocalLlmOff";
+
 export type LlmHttpResult = {
   ok: boolean;
   status: number;
@@ -32,6 +34,10 @@ export async function focusLlmNativeHttp(opts: {
   timeoutMs?: number;
   base64Response?: boolean;
 }): Promise<LlmHttpResult | null> {
+  // Local Jarvis / Qwen is permanently off: never send a request to it.
+  if (FOCUS_LOCAL_LLM_HARD_OFF && isLocalQwenOrJarvisUrl(opts.url)) {
+    return { ok: false, status: 0, body: "", error: "local_llm_disabled" };
+  }
   if (!hasWebViewBridge()) return null;
   const w = window as Window & {
     chrome: {

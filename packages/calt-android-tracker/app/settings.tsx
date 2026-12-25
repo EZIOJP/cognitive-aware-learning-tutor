@@ -21,14 +21,16 @@ export default function SettingsScreen() {
   return (
     <View style={styles.root}>
       <Text style={styles.label}>API base URL</Text>
-      <Text style={styles.hint}>FastAPI :8000 or tracker hub :8765 (LAN IP, not localhost)</Text>
+      <Text style={styles.hint}>
+        Focus Fit sync uses hub port 8765 on your PC LAN IP (not localhost).
+      </Text>
       <TextInput
         style={styles.input}
         value={s.baseUrl}
         onChangeText={(baseUrl) => setS({ ...s, baseUrl })}
         autoCapitalize="none"
         autoCorrect={false}
-        placeholder="http://192.168.x.x:8000"
+        placeholder="http://192.168.x.x:8765"
         placeholderTextColor="#5a6864"
       />
 

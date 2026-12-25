@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "plane2d",
+  "caption": "A decision line splits the plane. Moving the bias shifts the boundary.",
+  "view": { "x": [-6, 6], "y": [-6, 6] },
+  "base": ["points"],
+  "line": { "w": [1, 1], "w0": -3 },
+  "points": [
+    { "id": "A", "at": [1, 1], "label": "A" },
+    { "id": "B", "at": [4, 3], "label": "B" }
+  ],
+  "steps": [
+    { "say": "Here is a line. Points on one side score positive, points on the other side score negative.", "show": ["line", "halfspaces", "points", "normal"], "hold": 0.8 },
+    { "say": "Point B is on the green side, so its score is positive. Dropping a perpendicular gives the nearest point on the line.", "show": ["line", "halfspaces", "points", "normal", "foot"], "highlight": "B", "hold": 1.0 },
+    { "say": "Now raise the bias to minus one and a half. The line slides, and A crosses onto the green side.", "set": { "line.w0": -1.5 }, "highlight": "A", "hold": 1.2 }
+  ]
+}

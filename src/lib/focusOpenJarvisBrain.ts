@@ -44,8 +44,10 @@ export type FocusOjBrainPrefs = {
 };
 
 export const DEFAULT_OJ_BRAIN: FocusOjBrainPrefs = {
-  autoStartServe: true,
-  autoLoad: true,
+  /** Off by default: do not spawn local jarvis/Ollama daemons (saves RAM/VRAM). */
+  autoStartServe: false,
+  /** Off by default: no eager local Qwen warm-up. */
+  autoLoad: false,
   idleUnloadSec: 600,
   keepAlive: "10m",
   chatTemperature: 0.55,
@@ -86,11 +88,22 @@ export const FOCUS_CLASSIFY_CATEGORIES = [
 let unloadTimer: number | null = null;
 let lastModelUsed = "";
 
+const AUTOLOAD_OFF_MIGRATION_KEY = "calt:focus-oj-all-off-v2";
+
 export function loadOjBrainPrefs(): FocusOjBrainPrefs {
   try {
     const raw = localStorage.getItem(BRAIN_PREFS_KEY);
     if (!raw) return { ...DEFAULT_OJ_BRAIN };
     const p = JSON.parse(raw) as Partial<FocusOjBrainPrefs>;
+    // One-shot: turn off autoStartServe + autoLoad on existing installs so no local AI spawns.
+    if (localStorage.getItem(AUTOLOAD_OFF_MIGRATION_KEY) !== "1") {
+      localStorage.setItem(AUTOLOAD_OFF_MIGRATION_KEY, "1");
+      if (p.autoLoad === true || p.autoStartServe === true) {
+        p.autoLoad = false;
+        p.autoStartServe = false;
+        localStorage.setItem(BRAIN_PREFS_KEY, JSON.stringify({ ...p }));
+      }
+    }
     return {
       autoStartServe:
         typeof p.autoStartServe === "boolean" ? p.autoStartServe : DEFAULT_OJ_BRAIN.autoStartServe,

@@ -43,6 +43,12 @@ from backend.planner.router import router as planner_router
 from backend.wearables.router import router as wearables_router
 from backend.community.router import router as community_router
 from backend.behavior.classification_router import router as classification_router
+from backend.learn_harness.router import router as learn_harness_router
+from backend.learn_harness.studio_router import router as studio_router
+from backend.learn_harness.voice_router import router as voice_router
+from backend.learn_harness.math_canvas_host import router as math_canvas_host_router
+from backend.learn_harness.edge_router import router as edge_router
+from backend.figures.router import router as figures_router
 
 settings = get_settings()
 _request_log = logging.getLogger("backend.request")
@@ -224,6 +230,12 @@ app.include_router(planner_router)
 app.include_router(wearables_router)
 app.include_router(community_router)
 app.include_router(classification_router)
+app.include_router(learn_harness_router)
+app.include_router(studio_router)
+app.include_router(voice_router)
+app.include_router(math_canvas_host_router)
+app.include_router(edge_router)
+app.include_router(figures_router)
 app.include_router(app_router)
 
 try:

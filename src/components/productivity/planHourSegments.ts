@@ -46,47 +46,61 @@ type BlockLike = {
 };
 
 /** Materialize one plan/draft into hour segments for `day` (local).
- *  One segment only — the start hour. No carry into later hour rows.
+ *  Spans every hour the block overlaps on that day (incl. overnight tails).
  */
 export function planBlockToHourSegs(block: BlockLike, day: Date): PlanHourSeg[] {
   const dayK = dayKeyLocal(day);
   const start = new Date(block.start_at);
   const end = new Date(block.end_at);
   if (!(end > start)) return [];
-  if (dayKeyLocal(start) !== dayK) return [];
 
-  const hour = start.getHours();
-  const hourStart = new Date(start);
-  hourStart.setMinutes(0, 0, 0);
-  const hourEnd = new Date(hourStart);
-  hourEnd.setHours(hourEnd.getHours() + 1);
+  const dayStart = new Date(day);
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(dayStart);
+  dayEnd.setDate(dayEnd.getDate() + 1);
 
-  // Clip paint to the start hour (do not continue into the next row).
-  const segStart = start;
-  const segEnd = end < hourEnd ? end : hourEnd;
-  if (segEnd <= segStart) return [];
+  const clipStart = start > dayStart ? start : dayStart;
+  const clipEnd = end < dayEnd ? end : dayEnd;
+  if (!(clipEnd > clipStart)) return [];
+  // Only paint if this day intersects the block
+  if (dayKeyLocal(clipStart) !== dayK && dayKeyLocal(new Date(clipEnd.getTime() - 1)) !== dayK) {
+    return [];
+  }
 
-  const start_min = Math.max(0, Math.min(59, segStart.getMinutes()));
-  const end_min =
-    segEnd.getTime() >= hourEnd.getTime()
-      ? 60
-      : Math.max(start_min + 1, Math.min(60, segEnd.getMinutes()));
+  const segs: PlanHourSeg[] = [];
+  let cursor = new Date(clipStart);
+  while (cursor < clipEnd && segs.length < 48) {
+    const hour = cursor.getHours();
+    const hourStart = new Date(cursor);
+    hourStart.setMinutes(0, 0, 0);
+    const hourEnd = new Date(hourStart);
+    hourEnd.setHours(hourEnd.getHours() + 1);
 
-  return [
-    {
-      blockId: block.id,
-      title: block.title,
-      category: block.category,
-      color: block.color,
-      hour,
-      start_min,
-      end_min: Math.max(start_min + 1, end_min),
-      seamLeft: false,
-      seamRight: false,
-      isDraft: block.isDraft,
-      status: block.status,
-    },
-  ];
+    const segStart = cursor > hourStart ? cursor : hourStart;
+    const segEnd = clipEnd < hourEnd ? clipEnd : hourEnd;
+    if (segEnd > segStart) {
+      const start_min = Math.max(0, Math.min(59, segStart.getMinutes()));
+      const end_min =
+        segEnd.getTime() >= hourEnd.getTime()
+          ? 60
+          : Math.max(start_min + 1, Math.min(60, segEnd.getMinutes()));
+      segs.push({
+        blockId: block.id,
+        title: block.title,
+        category: block.category,
+        color: block.color,
+        hour,
+        start_min,
+        end_min: Math.max(start_min + 1, end_min),
+        seamLeft: segStart.getTime() > clipStart.getTime(),
+        seamRight: segEnd.getTime() < clipEnd.getTime(),
+        isDraft: block.isDraft,
+        status: block.status,
+      });
+    }
+    cursor = hourEnd;
+  }
+  return segs;
 }
 
 export function planBlocksToHourSegs(

@@ -1,10 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { resolveApiUrl, resolveNutritionWsUrl } from "../../utils/resolveBackendUrl";
+import { isFocusDesktopShell } from "../../utils/focusDesktopShell";
+import { resolveWearablesBaseUrl } from "../../api/wearablesClient";
 import {
   isNutritionLiveWsEnabled,
   NUTRINODE_LIVE_WS_EVENT,
   setNutritionLiveWsEnabled,
 } from "./nutritionLive";
+
+/** Focus → hub :8765 NutriNode; Study browser → :8000. */
+function nutritionApiBase(): string {
+  if (isFocusDesktopShell()) return resolveWearablesBaseUrl();
+  return resolveApiUrl().replace(/\/$/, "");
+}
 
 export interface MealEntry {
   meal_id: string;
@@ -148,10 +156,11 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
 
   const refreshToday = useCallback(async () => {
     try {
-      const res = await fetch(`${resolveApiUrl()}/api/nutrition/today`);
+      const res = await fetch(`${nutritionApiBase()}/api/nutrition/today`);
       if (res.ok) {
         const data = await res.json();
         applyTodayPayload(data);
+        if (isFocusDesktopShell()) setStatus("connected");
       }
     } catch {
       /* backend or plugin unavailable */
@@ -195,7 +204,8 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!liveWsEnabled) {
+    // Focus NutriNode is REST mirrors — no Study live WS.
+    if (isFocusDesktopShell() || !liveWsEnabled) {
       return;
     }
 
@@ -277,7 +287,7 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   }, [liveWsEnabled, applyTodayPayload, refreshToday]);
 
   const logManualMeal = async (foodItem: string, weightGrams: number, locationTag = "manual") => {
-    await fetch(`${resolveApiUrl()}/api/nutrition/manual`, {
+    await fetch(`${nutritionApiBase()}/api/nutrition/manual`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -290,14 +300,16 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   };
 
   const searchFoods = async (q: string): Promise<FoodSearchHit[]> => {
-    const res = await fetch(`${resolveApiUrl()}/api/nutrition/foods/search?q=${encodeURIComponent(q)}`);
+    const res = await fetch(
+      `${nutritionApiBase()}/api/nutrition/foods/search?q=${encodeURIComponent(q)}`,
+    );
     if (!res.ok) return [];
     const data = await res.json();
     return data.results || [];
   };
 
   const estimateFood = async (foodName: string, weightG: number): Promise<NutritionEstimate> => {
-    const res = await fetch(`${resolveApiUrl()}/api/nutrition/foods/estimate`, {
+    const res = await fetch(`${nutritionApiBase()}/api/nutrition/foods/estimate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ food_name: foodName, weight_g: weightG }),
@@ -315,7 +327,7 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
     per_g: NonNullable<NutritionEstimate["per_g"]>;
     default_serving_g?: number;
   }) => {
-    await fetch(`${resolveApiUrl()}/api/nutrition/foods/custom`, {
+    await fetch(`${nutritionApiBase()}/api/nutrition/foods/custom`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -323,12 +335,31 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   };
 
   const analyzePhoto = async (file: File) => {
-    const form = new FormData();
-    form.append("image", file);
-    const res = await fetch(`${resolveApiUrl()}/api/nutrition/analyze-photo`, {
-      method: "POST",
-      body: form,
-    });
+    // Focus hub (:8765) accepts JSON base64; Study API still accepts multipart.
+    let res: Response;
+    if (isFocusDesktopShell()) {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      const image_b64 = btoa(binary);
+      const mime = file.type && file.type.startsWith("image/") ? file.type : "image/jpeg";
+      res = await fetch(`${nutritionApiBase()}/api/nutrition/analyze-photo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_b64, mime }),
+      });
+    } else {
+      const form = new FormData();
+      form.append("image", file);
+      res = await fetch(`${nutritionApiBase()}/api/nutrition/analyze-photo`, {
+        method: "POST",
+        body: form,
+      });
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || "Photo analysis failed");
@@ -337,7 +368,7 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   };
 
   const confirmMeal = async (items: MealDraftItem[], mealType: string) => {
-    const res = await fetch(`${resolveApiUrl()}/api/nutrition/meals`, {
+    const res = await fetch(`${nutritionApiBase()}/api/nutrition/meals`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -359,9 +390,10 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteMeal = async (mealId: string) => {
-    const res = await fetch(`${resolveApiUrl()}/api/nutrition/meals/${encodeURIComponent(mealId)}`, {
-      method: "DELETE",
-    });
+    const res = await fetch(
+      `${nutritionApiBase()}/api/nutrition/meals/${encodeURIComponent(mealId)}`,
+      { method: "DELETE" },
+    );
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || "Delete failed");
@@ -370,7 +402,10 @@ export function NutritionProvider({ children }: { children: React.ReactNode }) {
   };
 
   const runPipeline = async () => {
-    const res = await fetch(`${resolveApiUrl()}/api/nutrition/pipeline/run`, { method: "POST" });
+    if (isFocusDesktopShell()) {
+      return { ok: false, detail: "Pipeline is Study-only — daily totals still work in Focus." };
+    }
+    const res = await fetch(`${nutritionApiBase()}/api/nutrition/pipeline/run`, { method: "POST" });
     return res.json();
   };
 

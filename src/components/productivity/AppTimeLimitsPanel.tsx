@@ -3,7 +3,7 @@ import { Plus, Save, Timer } from "lucide-react";
 import { useFreeDay } from "../../hooks/useFocusStatus";
 import { focusDataUrl } from "../../utils/focusDataUrl";
 
-type LimitRow = { exe: string; daily_minutes: number };
+type LimitRow = { exe: string; daily_minutes: number; reading_required?: boolean };
 type UsageRow = {
   exe: string;
   used_seconds: number;
@@ -11,6 +11,7 @@ type UsageRow = {
   remaining_seconds: number;
   blocked?: boolean;
   over_limit?: boolean;
+  reading_locked?: boolean;
 };
 type LimitsDoc = {
   enabled?: boolean;
@@ -112,6 +113,7 @@ export function AppTimeLimitsPanel() {
             .map((r) => ({
               exe: normalizeExe(String(r.exe || "")),
               daily_minutes: Math.max(1, Math.min(1440, Number(r.daily_minutes) || 60)),
+              reading_required: Boolean(r.reading_required),
             }))
             .filter((r) => r.exe)
         : [],
@@ -182,7 +184,7 @@ export function AppTimeLimitsPanel() {
     const mins = Math.max(1, Math.min(1440, Math.round(minutes) || 60));
     setRows((cur) => {
       const next = cur.filter((r) => r.exe !== name);
-      next.push({ exe: name, daily_minutes: mins });
+      next.push({ exe: name, daily_minutes: mins, reading_required: cur.find((r) => r.exe === name)?.reading_required });
       return next;
     });
     setError(null);
@@ -201,6 +203,7 @@ export function AppTimeLimitsPanel() {
       const limits = rows.map((r) => ({
         exe: r.exe,
         daily_minutes: Math.max(1, Math.min(1440, Math.round(r.daily_minutes) || 60)),
+        reading_required: Boolean(r.reading_required),
       }));
       const native = await enforcerNativeCmd("app_limits.set", { enabled, limits });
       if (!native || native.ok === false) throw new Error(String(native?.error || "enforcer_cmd_failed"));
@@ -332,7 +335,7 @@ export function AppTimeLimitsPanel() {
                   />
                 </div>
                 {blocked ? (
-                  <p className="mt-1 text-[11px] text-rose-300">Time's up — closed until midnight.</p>
+                  <p className="mt-1 text-[11px] text-rose-300">{u?.reading_locked ? "Closed until today’s reading goal is met." : "Time is up. Closed until midnight."}</p>
                 ) : null}
               </div>
             );

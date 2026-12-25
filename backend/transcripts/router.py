@@ -473,7 +473,23 @@ def _read_note_file(relative_path: str) -> tuple[str, str, float]:
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Note not found.")
     rel = path.relative_to(NOTES_DIR).as_posix()
-    return rel, path.read_text(encoding="utf-8"), path.stat().st_mtime
+    if path.suffix.lower() == ".pdf":
+        extracted = ""
+        try:
+            from pypdf import PdfReader  # type: ignore
+
+            reader = PdfReader(str(path))
+            pages = [f"### Page {i + 1}\n\n{(p.extract_text() or '').strip()}" for i, p in enumerate(reader.pages[:60])]
+            extracted = "\n\n---\n\n".join(pages)
+        except Exception:
+            extracted = "_PDF preview text unavailable — click **Open Original PDF** above._"
+        md = (
+            f"# {path.stem.replace('_', ' ')}\n\n"
+            f"> **PDF Document** · `{rel}` · [Open / Download Original PDF](/api/transcripts/notes/raw/{rel})\n\n"
+            f"{extracted}"
+        )
+        return rel, md, path.stat().st_mtime
+    return rel, path.read_text(encoding="utf-8", errors="replace"), path.stat().st_mtime
 
 
 def _llm_from_repair_save(body: RepairAndSaveRequest) -> LlmOptions | None:
@@ -577,6 +593,67 @@ def get_note_topics(db: Session = Depends(get_db), user: User = Depends(get_curr
 @router.get("/library/tree")
 def get_library_tree(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return library_tree_for_user(db, user.id)
+
+
+@router.post("/library/sync")
+def post_library_sync(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Force-rescan data/notes/, prune missing ghost rows, and rebuild tree."""
+    from backend.transcripts.library import (
+        invalidate_library_tree_cache,
+        sync_disk_notes_for_user,
+    )
+
+    invalidate_library_tree_cache(user.id)
+    added = sync_disk_notes_for_user(db, user.id, force=True)
+    invalidate_library_tree_cache(user.id)
+    tree = library_tree_for_user(db, user.id)
+    return {"ok": True, "added": added, "tree": tree}
+
+
+@router.post("/library/upload")
+async def post_library_upload(
+    file: UploadFile = File(...),
+    folder: str = Form(""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Upload a .md/.txt/.pdf file directly into the single shared data/notes/ library."""
+    from backend.paths import NOTES_DIR
+    from backend.transcripts.library import (
+        invalidate_library_tree_cache,
+        sync_disk_notes_for_user,
+    )
+
+    raw_name = Path(file.filename or "note.md").name
+    ext = Path(raw_name).suffix.lower()
+    if ext not in (".md", ".markdown", ".txt", ".pdf"):
+        raise HTTPException(status_code=400, detail="Only .md, .markdown, .txt, and .pdf files are supported.")
+    clean_folder = folder.strip().replace("\\", "/").strip("/")
+    if ".." in clean_folder.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid folder path.")
+    dest_dir = (NOTES_DIR / clean_folder) if clean_folder else NOTES_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / raw_name
+    dest.write_bytes(await file.read())
+    invalidate_library_tree_cache(user.id)
+    sync_disk_notes_for_user(db, user.id, force=True)
+    invalidate_library_tree_cache(user.id)
+    return {"ok": True, "relative_path": dest.relative_to(NOTES_DIR).as_posix()}
+
+
+@router.get("/notes/raw/{relative_path:path}")
+def get_note_raw(relative_path: str):
+    """Serve raw note file (e.g., original PDF or Markdown) from shared data/notes/."""
+    from fastapi.responses import FileResponse
+    from backend.paths import NOTES_DIR
+
+    clean = relative_path.replace("\\", "/").lstrip("/")
+    if ".." in clean.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid path.")
+    full = (NOTES_DIR / clean).resolve()
+    if not str(full).startswith(str(NOTES_DIR.resolve())) or not full.is_file():
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(str(full), filename=full.name)
 
 
 @router.get("/library/search")

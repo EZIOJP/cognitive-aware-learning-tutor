@@ -64,6 +64,30 @@ export function draftCoveredBySavedBlocks(
   });
 }
 
+/** True when a saved block is largely covered by an AI/manual draft (prefer showing the draft). */
+export function savedCoveredByDrafts(
+  block: PlannerBlock,
+  drafts: { title: string; start_at: string; end_at: string }[] | null | undefined,
+): boolean {
+  if (!drafts?.length) return false;
+  if (block.status === "rolled") return false;
+  const bs = parseApiDate(block.start_at);
+  const be = parseApiDate(block.end_at);
+  if (Number.isNaN(bs.getTime()) || Number.isNaN(be.getTime())) return false;
+  const blockMs = Math.max(1, be.getTime() - bs.getTime());
+  const nt = normBlockTitle(block.title);
+
+  return drafts.some((d) => {
+    const ds = parseApiDate(d.start_at);
+    const de = parseApiDate(d.end_at);
+    if (Number.isNaN(ds.getTime()) || Number.isNaN(de.getTime())) return false;
+    if (!sameLocalDay(bs, ds)) return false;
+    if (normBlockTitle(d.title) === nt) return true;
+    const overlapMs = Math.min(de.getTime(), be.getTime()) - Math.max(ds.getTime(), bs.getTime());
+    return overlapMs > 0 && overlapMs / blockMs >= 0.45;
+  });
+}
+
 export function startOfDay(d: Date): Date {
   const out = new Date(d);
   out.setHours(0, 0, 0, 0);

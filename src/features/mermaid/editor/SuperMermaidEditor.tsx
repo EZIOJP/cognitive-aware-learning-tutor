@@ -2,9 +2,10 @@
  * Visual Mermaid editor via react-super-mermaid (Excalidraw-style).
  * Edits nodes/edges on canvas; source panel is optional/advanced.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import mermaid from "mermaid";
 import { MermaidEditor, detectDiagramType } from "react-super-mermaid";
+import { localizeSuperMermaidUi } from "./superMermaidI18n";
 
 export type SuperMermaidEditorProps = {
   source: string;
@@ -33,6 +34,24 @@ export function SuperMermaidEditor({ source, onSourceChange }: SuperMermaidEdito
   const [editorError, setEditorError] = useState<string | null>(null);
   const kind = useMemo(() => detectDiagramType(source.trim()) ?? undefined, [source]);
   const canCanvas = !source.trim() || (kind != null && CANVAS_TYPES.has(kind));
+  const hostRef = useRef<HTMLDivElement>(null);
+
+  // react-super-mermaid renders its toolbar/menus in Traditional Chinese with no locale option.
+  // Localise the UI chrome (never SVG diagram content) and keep it localised as the toolbar re-renders.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    localizeSuperMermaidUi(host);
+    const observer = new MutationObserver(() => localizeSuperMermaidUi(host));
+    observer.observe(host, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["title", "aria-label", "placeholder"],
+    });
+    return () => observer.disconnect();
+  }, [canCanvas, editorError]);
 
   const onMermaidChange = useCallback(
     (text: string) => {
@@ -87,7 +106,10 @@ export function SuperMermaidEditor({ source, onSourceChange }: SuperMermaidEdito
         </button>
       </div>
 
-      <div className="study-super-mermaid-host overflow-hidden rounded-md border border-border/50 bg-[#1a1b1e]">
+      <div
+        ref={hostRef}
+        className="study-super-mermaid-host overflow-hidden rounded-md border border-border/50 bg-[#1a1b1e]"
+      >
         <MermaidEditor
           source={source.trim() || undefined}
           mermaid={mermaid}

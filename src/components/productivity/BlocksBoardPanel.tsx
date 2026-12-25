@@ -33,11 +33,12 @@ type BoardRow = {
   mode: Mode;
   /** Daily minutes for apps only; null = no time limit. Sites always null. */
   limitMinutes: number | null;
+  readingRequired?: boolean;
 };
 
 type LimitsDoc = {
   enabled?: boolean;
-  limits?: { exe?: string; daily_minutes?: number }[];
+  limits?: { exe?: string; daily_minutes?: number; reading_required?: boolean }[];
   usage?: { exe?: string; used_seconds?: number }[];
 };
 
@@ -169,12 +170,66 @@ function appExesFromRows(rows: BoardRow[]): string[] {
     .map((r) => r.label);
 }
 
-function appLimitsFromRows(rows: BoardRow[]): { exe: string; daily_minutes: number }[] {
+type ReadingGoal = { minutes: number; target_minutes: number; timer_started_at: number };
+
+function ReadingGoalControls() {
+  const [goal, setGoal] = useState<ReadingGoal>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const command = useCallback(async (action: "status" | "start" | "stop") => {
+    const result = await enforcerNativeCmd("reading_goal." + action, {});
+    if (!result?.ok || !result.reading_goal) throw new Error("Check that the enforcer is running.");
+    setGoal(result.reading_goal as ReadingGoal);
+  }, []);
+
+  useEffect(() => {
+    if (!isFocusEnforcerBridgeAvailable() || busy) return;
+    const refresh = () => {
+      if (!document.hidden) void command("status").catch(() => {});
+    };
+    refresh();
+    const id = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(id);
+  }, [command, busy]);
+
+  if (!goal) return null;
+  const running = goal.timer_started_at > 0;
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border/50 p-3">
+      <div className="grow">
+        <p className="text-sm font-medium">Reading · {goal.minutes} / {goal.target_minutes} min</p>
+        <p className="text-xs text-muted-foreground">
+          {running ? "Timer running. Stop to record this session." :
+            goal.minutes >= goal.target_minutes ? "Goal met today." : "Meet the goal to open apps marked Read first."}
+        </p>
+        {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
+      </div>
+      <button type="button" disabled={busy}
+        className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            await command(running ? "stop" : "start");
+          } catch (e) {
+            setError(e instanceof Error ? e.message : "Reading timer unavailable.");
+          } finally {
+            setBusy(false);
+          }
+        }}>
+        {running ? "Stop and save" : "Start reading"}
+      </button>
+    </div>
+  );
+}
+
+function appLimitsFromRows(rows: BoardRow[]): { exe: string; daily_minutes: number; reading_required: boolean }[] {
   return rows
     .filter((r) => r.kind === "app" && r.limitMinutes != null && r.limitMinutes > 0)
     .map((r) => ({
       exe: r.label,
       daily_minutes: Math.max(1, Math.min(1440, Math.round(r.limitMinutes!))),
+      reading_required: Boolean(r.readingRequired),
     }));
 }
 
@@ -309,6 +364,7 @@ export function BlocksBoardPanel() {
       setSnap(nextSnap);
 
       const limitByExe = new Map<string, number>();
+      const readingByExe = new Set<string>();
       let limOn = false;
       try {
         const limRes = await fetch(focusDataUrl("app_limits.json"), { cache: "no-store" });
@@ -318,7 +374,10 @@ export function BlocksBoardPanel() {
           for (const row of lim.limits || []) {
             const exe = normalizeExe(String(row.exe || ""));
             const mins = Math.max(1, Math.min(1440, Number(row.daily_minutes) || 60));
-            if (exe) limitByExe.set(exe, mins);
+            if (exe) {
+              limitByExe.set(exe, mins);
+              if (row.reading_required) readingByExe.add(exe);
+            }
           }
         }
       } catch {
@@ -351,6 +410,7 @@ export function BlocksBoardPanel() {
           label: exe,
           mode: "focus",
           limitMinutes: limitByExe.get(exe) ?? null,
+          readingRequired: readingByExe.has(exe),
         });
       }
       for (const [exe, mins] of limitByExe) {
@@ -361,6 +421,7 @@ export function BlocksBoardPanel() {
           label: exe,
           mode: "normal",
           limitMinutes: mins,
+          readingRequired: readingByExe.has(exe),
         });
       }
       setRows(next);
@@ -613,6 +674,7 @@ export function BlocksBoardPanel() {
 
   return (
     <div className="space-y-3">
+      <ReadingGoalControls />
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <span className="rounded-md border border-border/50 px-2 py-0.5">
           {siteCount} site{siteCount === 1 ? "" : "s"} · {appCount} app{appCount === 1 ? "" : "s"}
@@ -791,6 +853,21 @@ export function BlocksBoardPanel() {
                           aria-label={`${row.label} daily minutes`}
                           title="Minutes/day (front window). Clear for no limit."
                         />
+                      )}
+                      {row.kind === "app" && row.limitMinutes != null && row.limitMinutes > 0 && (
+                        <label className="mt-1 flex items-center justify-center gap-1 text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(row.readingRequired)}
+                            disabled={rowLocked}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setRows((current) => current.map((r) => r.id === row.id ? { ...r, readingRequired: checked } : r));
+                              setDirty(true);
+                            }}
+                          />
+                          Read first
+                        </label>
                       )}
                     </td>
                     <td className="px-2 py-2 text-center">

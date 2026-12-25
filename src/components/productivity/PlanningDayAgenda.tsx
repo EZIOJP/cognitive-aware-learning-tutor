@@ -14,7 +14,7 @@ import {
   type PlannerBlock,
   type ProposedPlannerBlock,
 } from "../../api/plannerClient";
-import { draftCoveredBySavedBlocks, parseApiDate } from "./planVsActualUtils";
+import { draftCoveredBySavedBlocks, parseApiDate, savedCoveredByDrafts } from "./planVsActualUtils";
 import { formatHoursMins } from "../../utils/formatDuration";
 import {
   hasRoutineDrag,
@@ -54,6 +54,8 @@ type Props = {
   day: Date;
   blocks: PlannerBlock[];
   draftBlocks?: ProposedPlannerBlock[] | null;
+  /** Prefer AI drafts over overlapping saved blocks when clarifying. */
+  preferDrafts?: boolean;
   loading?: boolean;
   error?: string | null;
   onDayChange: (day: Date) => void;
@@ -132,6 +134,7 @@ export function PlanningDayAgenda({
   day,
   blocks,
   draftBlocks,
+  preferDrafts = false,
   loading,
   error,
   onDayChange,
@@ -167,8 +170,10 @@ export function PlanningDayAgenda({
   const items: AgendaItem[] = useMemo(() => {
     const dayStart = startOfDay(day);
     const dayEnd = endOfDay(day);
-    const saved = blocks.filter((b) => b.status !== "rolled");
     const drafts = draftBlocks ?? [];
+    const saved = blocks
+      .filter((b) => b.status !== "rolled")
+      .filter((b) => !(preferDrafts && drafts.length && savedCoveredByDrafts(b, drafts)));
 
     const savedItems: AgendaItem[] = saved
       .map((b) => {
@@ -191,7 +196,7 @@ export function PlanningDayAgenda({
     const draftItems: AgendaItem[] = drafts
       .map((b, draftIndex) => {
         if (b.source === "existing") return null;
-        if (draftCoveredBySavedBlocks(b, saved)) return null;
+        if (!preferDrafts && draftCoveredBySavedBlocks(b, blocks)) return null;
         const start = parseApiDate(b.start_at);
         const end = parseApiDate(b.end_at);
         if (!(start < dayEnd && end > dayStart)) return null;
@@ -209,7 +214,7 @@ export function PlanningDayAgenda({
       .filter((x): x is NonNullable<typeof x> => x != null);
 
     return [...savedItems, ...draftItems].sort((a, b) => a.start.getTime() - b.start.getTime());
-  }, [blocks, draftBlocks, dayKey, day]);
+  }, [blocks, draftBlocks, preferDrafts, dayKey, day]);
 
   const draftCount = items.filter((i) => i.isDraft).length;
   const drafts = draftBlocks ?? [];

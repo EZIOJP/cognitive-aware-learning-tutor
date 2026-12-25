@@ -1,0 +1,581 @@
+{
+  "$defs": {
+    "Camera": {
+      "additionalProperties": false,
+      "properties": {
+        "yaw": {
+          "default": 35.0,
+          "title": "Yaw",
+          "type": "number"
+        },
+        "pitch": {
+          "default": 25.0,
+          "title": "Pitch",
+          "type": "number"
+        }
+      },
+      "title": "Camera",
+      "type": "object"
+    },
+    "Curve1D": {
+      "additionalProperties": false,
+      "properties": {
+        "poly": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poly"
+        },
+        "fn": {
+          "anyOf": [
+            {
+              "enum": [
+                "sin",
+                "cos",
+                "exp",
+                "abs"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fn"
+        },
+        "domain": {
+          "default": [
+            -5.0,
+            5.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Domain",
+          "type": "array"
+        },
+        "tangent_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tangent At"
+        },
+        "area_from": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Area From"
+        }
+      },
+      "title": "Curve1D",
+      "type": "object"
+    },
+    "Descent": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Start",
+          "type": "array"
+        },
+        "lr": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Lr",
+          "type": "number"
+        },
+        "n": {
+          "maximum": 40,
+          "minimum": 1,
+          "title": "N",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "lr",
+        "n"
+      ],
+      "title": "Descent",
+      "type": "object"
+    },
+    "Line2D": {
+      "additionalProperties": false,
+      "properties": {
+        "w": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "W",
+          "type": "array"
+        },
+        "w0": {
+          "title": "W0",
+          "type": "number"
+        }
+      },
+      "required": [
+        "w",
+        "w0"
+      ],
+      "title": "Line2D",
+      "type": "object"
+    },
+    "Plane3D": {
+      "additionalProperties": false,
+      "description": "Translucent 3D plane n·x + d = 0 rendered as a projected SVG patch.",
+      "properties": {
+        "normal": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Normal",
+          "type": "array"
+        },
+        "d": {
+          "default": 0.0,
+          "title": "D",
+          "type": "number"
+        }
+      },
+      "required": [
+        "normal"
+      ],
+      "title": "Plane3D",
+      "type": "object"
+    },
+    "Point": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "at": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 2,
+          "title": "At",
+          "type": "array"
+        },
+        "label": {
+          "default": "",
+          "maxLength": 32,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "at"
+      ],
+      "title": "Point",
+      "type": "object"
+    },
+    "Quadratic": {
+      "additionalProperties": false,
+      "description": "Loss f(x) = xᵀAx + g·x + c, drawn as a heat map with an optional descent path.",
+      "properties": {
+        "A": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "A",
+          "type": "array"
+        },
+        "g": {
+          "default": [
+            0.0,
+            0.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "G",
+          "type": "array"
+        },
+        "c": {
+          "default": 0.0,
+          "title": "C",
+          "type": "number"
+        },
+        "descent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Descent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "A"
+      ],
+      "title": "Quadratic",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "say": {
+          "maxLength": 220,
+          "minLength": 1,
+          "title": "Say",
+          "type": "string"
+        },
+        "show": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Show"
+        },
+        "set": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Set",
+          "type": "object"
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight"
+        },
+        "hold": {
+          "default": 0.6,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Hold",
+          "type": "number"
+        }
+      },
+      "required": [
+        "say"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "Vec3": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "from": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "From",
+          "type": "array"
+        },
+        "v": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "V",
+          "type": "array"
+        },
+        "label": {
+          "default": "",
+          "maxLength": 32,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "v"
+      ],
+      "title": "Vec3",
+      "type": "object"
+    },
+    "View": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "default": [
+            -10.0,
+            10.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "X",
+          "type": "array"
+        },
+        "y": {
+          "default": [
+            -10.0,
+            10.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Y",
+          "type": "array"
+        }
+      },
+      "title": "View",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "const": 1,
+      "title": "V",
+      "type": "integer"
+    },
+    "type": {
+      "enum": [
+        "plane2d",
+        "plot1d",
+        "transform2d",
+        "contour2d",
+        "vectors3d"
+      ],
+      "title": "Type",
+      "type": "string"
+    },
+    "caption": {
+      "maxLength": 400,
+      "minLength": 3,
+      "title": "Caption",
+      "type": "string"
+    },
+    "view": {
+      "$ref": "#/$defs/View"
+    },
+    "base": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Base",
+      "type": "array"
+    },
+    "line": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Line2D"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "curve": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Curve1D"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "matrix": {
+      "anyOf": [
+        {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Matrix"
+    },
+    "quad": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Quadratic"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "vectors": {
+      "items": {
+        "$ref": "#/$defs/Vec3"
+      },
+      "title": "Vectors",
+      "type": "array"
+    },
+    "plane3d": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Plane3D"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "camera": {
+      "$ref": "#/$defs/Camera"
+    },
+    "points": {
+      "items": {
+        "$ref": "#/$defs/Point"
+      },
+      "title": "Points",
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/Step"
+      },
+      "maxItems": 8,
+      "title": "Steps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "v",
+    "type",
+    "caption"
+  ],
+  "title": "FigureSpec",
+  "type": "object"
+}

@@ -77,6 +77,10 @@ export function NutritionPage() {
   const [lastEstimate, setLastEstimate] = useState<NutritionEstimate | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [photoHints, setPhotoHints] = useState<
+    { suggested_name: string; estimated_weight_g?: number | null; confidence?: number }[]
+  >([]);
+  const [photoNote, setPhotoNote] = useState<string | null>(null);
   const [pipelineInsights, setPipelineInsights] = useState<any>(null);
   const [isRunningPipeline, setIsRunningPipeline] = useState(false);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -256,17 +260,30 @@ export function NutritionPage() {
     }
   };
 
+  const applyPhotoHint = (hint: {
+    suggested_name: string;
+    estimated_weight_g?: number | null;
+  }) => {
+    setQuery(hint.suggested_name);
+    setSelected(null);
+    setLastEstimate(null);
+    if (hint.estimated_weight_g) setWeightG(String(Math.round(hint.estimated_weight_g)));
+  };
+
   const onPhoto = async (file: File | undefined) => {
     if (!file) return;
     setBusy(true);
     setError(null);
+    setPhotoHints([]);
+    setPhotoNote(null);
     try {
       const res = await analyzePhoto(file);
-      const first = res.items?.[0];
+      const items = res.items || [];
+      setPhotoHints(items);
+      setPhotoNote(res.description || null);
+      const first = items[0];
       if (first) {
-        setQuery(first.suggested_name);
-        setSelected(null);
-        if (first.estimated_weight_g) setWeightG(String(Math.round(first.estimated_weight_g)));
+        applyPhotoHint(first);
       } else {
         setError(res.description || "No foods detected");
       }
@@ -274,6 +291,7 @@ export function NutritionPage() {
       setError(e?.message || "Photo analysis failed");
     } finally {
       setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
   };
 
@@ -540,7 +558,7 @@ export function NutritionPage() {
                 disabled={busy}
                 className="text-sm px-3 py-1.5 rounded-md border border-border flex items-center gap-1.5 hover:bg-muted/40"
               >
-                <Camera className="w-4 h-4" /> Photo suggest
+                <Camera className="w-4 h-4" /> {busy ? "Recognizing…" : "Photo suggest"}
               </button>
               {lastEstimate?.macros_source === "ai" && lastEstimate.per_g && (
                 <button
@@ -552,6 +570,30 @@ export function NutritionPage() {
                 </button>
               )}
             </div>
+
+            {photoHints.length > 0 && (
+              <div className="space-y-2 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3">
+                <p className="text-xs text-muted-foreground">
+                  Detected — tap one, set weight (g), then Add
+                  {photoNote ? ` · ${photoNote}` : ""}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {photoHints.map((h) => (
+                    <button
+                      key={`${h.suggested_name}-${h.estimated_weight_g ?? "x"}`}
+                      type="button"
+                      onClick={() => applyPhotoHint(h)}
+                      className="text-xs px-2.5 py-1 rounded-md border border-border hover:bg-muted/50 capitalize"
+                    >
+                      {h.suggested_name}
+                      {h.estimated_weight_g
+                        ? ` · ~${Math.round(h.estimated_weight_g)}g`
+                        : ""}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {lastEstimate && (
               <div className="rounded-md border border-border/60 p-3 text-sm space-y-1">

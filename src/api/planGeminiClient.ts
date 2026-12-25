@@ -101,6 +101,10 @@ export type GeminiChatTurn = {
 
 export type GeminiPlanProposal = {
   generated_at: string;
+  study_hours_per_day?: number | null;
+  wake_hm?: string;
+  bedtime_hm?: string;
+  applied?: boolean;
   model?: string;
   proposal_id?: string;
   horizon_days?: number;
@@ -131,6 +135,7 @@ export type PlanGeminiState = {
 };
 
 export type RunPlanGeminiOpts = {
+  local_only?: boolean;
   goals: string;
   days?: number;
   wake_hm?: string;
@@ -189,6 +194,7 @@ export function runPlanGemini(opts: RunPlanGeminiOpts | string, days = 14): Prom
       ? { goals: opts, days }
       : {
           goals: opts.goals,
+          local_only: opts.local_only,
           days: opts.days ?? 14,
           wake_hm: opts.wake_hm,
           bedtime_hm: opts.bedtime_hm,

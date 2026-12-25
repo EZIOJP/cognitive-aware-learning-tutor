@@ -8,10 +8,8 @@ import {
 } from "../../api/behaviorClient";
 import { isFocusDesktopShell } from "../../utils/focusDesktopShell";
 import { focusDataUrl } from "../../utils/focusDataUrl";
-import { enforcerNativeCmd, isFocusEnforcerBridgeAvailable } from "../../lib/enforcerNativeCmd";
 import PlanRulesSettingsCue from "./PlanRulesSettingsCue";
 import { GoalsTodayPlanBlocks } from "./GoalsTodayPlanBlocks";
-
 /** Fixed system reward — not user-edited copy */
 export const IMPLIED_FOCUS_REWARD =
   "Hit today's on-plan focus target — SoftLand watch sites open in free/reward. SoftLand ON ≠ Armed.";
@@ -22,8 +20,9 @@ async function loadDailyFocusHours(): Promise<number | null> {
       const r = await fetch(focusDataUrl("softland_policy.json"), { cache: "no-store" });
       if (r.ok) {
         const j = (await r.json()) as { goals?: { daily_focus_minutes?: number } };
-        const mins = Number(j.goals?.daily_focus_minutes);
-        if (Number.isFinite(mins) && mins > 0) return goalMinutesToFocusHours(mins);
+        const mins = j.goals?.daily_focus_minutes;
+        if (mins == null) return 0;
+        if (typeof mins === "number" && Number.isFinite(mins) && mins >= 0) return goalMinutesToFocusHours(mins);
       }
     } catch {
       /* fall through */
@@ -38,35 +37,8 @@ async function loadDailyFocusHours(): Promise<number | null> {
   }
 }
 
-async function saveDailyFocusHours(hours: number): Promise<void> {
+export async function saveDailyFocusHours(hours: number): Promise<void> {
   const minutes = focusHoursToGoalMinutes(hours);
-  if (isFocusEnforcerBridgeAvailable()) {
-    let goalsObj: Record<string, unknown> = {
-      daily_focus_minutes: minutes,
-      goal_met: false,
-      bible_done: false,
-    };
-    try {
-      const r = await fetch(focusDataUrl("softland_policy.json"), { cache: "no-store" });
-      if (r.ok) {
-        const j = (await r.json()) as { goals?: Record<string, unknown> };
-        if (j.goals && typeof j.goals === "object") {
-          goalsObj = { ...j.goals, daily_focus_minutes: minutes };
-        }
-      }
-    } catch {
-      /* use defaults */
-    }
-    const res = await enforcerNativeCmd("softland.patch_goals", { goals: goalsObj });
-    if (!res?.ok) {
-      throw new Error(typeof res?.error === "string" ? res.error : "Enforcer rejected daily focus");
-    }
-    return;
-  }
-  if (isFocusDesktopShell()) {
-    // Design host / no pipe — localStorage only (already persisted by the panel).
-    return;
-  }
   await saveProductivityPolicy({ daily_goal_minutes: minutes });
 }
 
@@ -154,10 +126,11 @@ type Props = {
 };
 
 export function focusHoursToGoalMinutes(hours: number): number {
-  return Math.min(960, Math.max(15, Math.round(Number(hours) * 60)));
+  return hours === 0 ? 0 : Math.min(960, Math.max(15, Math.round(hours * 60)));
 }
 
 export function goalMinutesToFocusHours(mins: number): number {
+  if (mins === 0) return 0;
   return Math.round((Math.max(15, Number(mins) || 240) / 60) * 10) / 10;
 }
 

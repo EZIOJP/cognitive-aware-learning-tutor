@@ -43,6 +43,7 @@ import { isFocusDesktopShell } from "../../utils/focusDesktopShell";
 import { focusDataUrl } from "../../utils/focusDataUrl";
 import { cn } from "../../app/components/ui/utils";
 import { Slider } from "../../app/components/ui/slider";
+import { saveDailyFocusHours } from "./ProductivityGoalsPanel";
 import { ConfirmPlanButton, MORNING_UPDATED_EVENT } from "./ConfirmPlanButton";
 
 const LS_GOALS_SEED = "calt:productivity-goals:v1";
@@ -138,10 +139,11 @@ type PreviewSlice = {
 
 /** One-day study windows from wake/bed + study-hours pacing (Manual Range target). */
 function pacingStudySlots(wakeHm: string, bedHm: string, studyHours: number): PreviewSlot[] {
+  if (studyHours === 0) return [];
   const wake = hmToMin(wakeHm) ?? 6 * 60 + 30;
   let bed = hmToMin(bedHm) ?? 23 * 60;
   if (bed <= wake) bed = Math.min(24 * 60 - 1, wake + 16 * 60);
-  const budget = Math.max(45, Math.min(8 * 60, Math.round(studyHours * 60)));
+  const budget = Math.min(8 * 60, Math.round(studyHours * 60));
   const dayLen = bed - wake;
   if (dayLen < 90) return [];
 
@@ -150,7 +152,7 @@ function pacingStudySlots(wakeHm: string, bedHm: string, studyHours: number): Pr
     const mid = wake + Math.floor(dayLen * 0.35);
     const s = Math.max(wake + 45, mid - Math.floor(budget / 2));
     const e = Math.min(bed - 30, s + budget);
-    if (e - s >= 40) slots.push({ start: minToHm(s), end: minToHm(e) });
+    if (e - s >= 5) slots.push({ start: minToHm(s), end: minToHm(e) });
     return slots;
   }
 
@@ -306,7 +308,7 @@ function dayBlockToProposed(
   let e = hmToMin(endHm);
   if (s == null || e == null) return null;
   const cat = (b.category || "personal").toLowerCase();
-  const isSleep = cat === "sleep" || /sleep/i.test(b.title || "");
+  const isSleep = cat === "sleep" || /^sleep$/i.test(b.title?.trim() || "");
   const startDate = b.date.slice(0, 10);
   let endDate = (b.end_date || "").slice(0, 10);
   let overnight =
@@ -427,18 +429,94 @@ const QUICK_CLARIFY: { label: string; message: string }[] = [
 ];
 
 function ymdLocal(d: Date | string): string {
-  if (typeof d === "string") return d.slice(0, 10);
+  if (typeof d === "string") {
+    if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(d)) return format(new Date(d), "yyyy-MM-dd");
+    return d.slice(0, 10);
+  }
   return format(startOfDay(d), "yyyy-MM-dd");
 }
 
+const NO_ASSIGNMENTS: GeminiAssignment[] = [];
+
+/** A proposal may replace whole calendar days. Never reuse a prior day's destructive scope. */
+function currentDraft(p: GeminiPlanProposal | null, days: number): GeminiPlanProposal | null {
+  const today = ymdLocal(new Date());
+  if (!p || p.generated_at?.slice(0, 10) !== today) return null;
+  const end = shiftYmd(today, days);
+  const inRange = (b: { date: string }) => b.date >= today && b.date < end;
+  const day_blocks = p.day_blocks?.filter(inRange) ?? [];
+  const assignments = p.assignments?.filter(inRange) ?? [];
+  const rows = day_blocks.length ? day_blocks : assignments;
+  if (!rows.some(b => b.date === today)) return null;
+  return { ...p, day_blocks, assignments };
+}
+
 function hmFromIso(iso: string): string {
+  if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(iso)) return format(new Date(iso), "HH:mm");
   const m = /(\d{2}):(\d{2})/.exec(iso.slice(11));
   return m ? `${m[1]}:${m[2]}` : "00:00";
 }
 
+function studyCategory(category: string) {
+  return ["study","focus","review","lecture","reading","deep_work","homework","assignment","assignments"].includes(category.toLowerCase());
+}
+
+function resolveEndDate(row: Pick<GeminiDayBlock, "date" | "start" | "end" | "end_date" | "overnight">): string {
+  if (row.end_date) return row.end_date;
+  if (row.overnight || row.end <= row.start) return shiftYmd(row.date, 1);
+  return row.date;
+}
+
+/**
+ * Deduplicate and trim overlapping blocks across multi-day generations
+ * (e.g. Day N overnight sleep 23:00->06:30 colliding with Day N+1 00:00->06:30,
+ * or two study blocks with overlapping times).
+ */
+function dedupeAndTrimOverlaps(rows: GeminiDayBlock[]): GeminiDayBlock[] {
+  const sorted = [...rows].sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  const out: GeminiDayBlock[] = [];
+  let lastEnd = "";
+  for (const row of sorted) {
+    const start = row.date + row.start;
+    const endDate = resolveEndDate(row);
+    const end = endDate + row.end;
+    if (end <= start) continue;
+    // Skip duplicate or completely subsumed block (e.g. morning sleep already covered by prior night's overnight sleep)
+    if (lastEnd && end <= lastEnd) continue;
+    let nextRow = endDate !== row.end_date ? { ...row, end_date: endDate } : row;
+    if (lastEnd && start < lastEnd) {
+      // Trim start to lastEnd if on the same day; otherwise skip if cross-day fragment is tiny
+      const trimDate = lastEnd.slice(0, 10);
+      const trimHm = lastEnd.slice(10);
+      const mins = blockMinutesSpan(trimHm, nextRow.end, trimDate !== endDate);
+      if (mins < 5) continue;
+      nextRow = { ...nextRow, date: trimDate, start: trimHm, minutes: mins, overnight: trimDate !== endDate };
+    }
+    out.push(nextRow);
+    lastEnd = end;
+  }
+  return out;
+}
+
+function validateDraft(rows: GeminiDayBlock[], hours: number) {
+  const totals = new Map<string, number>();
+  let lastEnd = "";
+  for (const row of [...rows].sort((a,b) => (a.date+a.start).localeCompare(b.date+b.start))) {
+    const start = row.date + row.start;
+    const end = resolveEndDate(row) + row.end;
+    if (start < lastEnd || end <= start) throw new Error("Draft contains overlapping or invalid times. Generate again.");
+    lastEnd = end;
+    if (studyCategory(row.category)) {
+      const total = (totals.get(row.date) || 0) + blockMinutesSpan(row.start, row.end, row.overnight);
+      if (total > Math.round(hours * 60)) throw new Error("Draft exceeds your daily study limit. Generate again.");
+      totals.set(row.date, total);
+    }
+  }
+}
+
 function isStudyBlock(b: PlannerBlock): boolean {
   const cat = String(b.category || "").toLowerCase();
-  if (cat === "study" || cat === "focus" || cat === "deep_work") return true;
+  if (studyCategory(cat)) return true;
   return /\bstudy\b/i.test(String(b.title || ""));
 }
 
@@ -514,6 +592,7 @@ export function PlanGeminiPanel({
 }: Props) {
   const [goals, setGoals] = useState("");
   const [proposal, setProposal] = useState<GeminiPlanProposal | null>(null);
+  const [todayKey, setTodayKey] = useState(() => ymdLocal(new Date()));
   const [loaded, setLoaded] = useState(false);
   const [running, setRunning] = useState(false);
   /** After a successful Apply, Confirm may enable even before day_loop mirror catches up. */
@@ -526,14 +605,41 @@ export function PlanGeminiPanel({
   const [horizon, setHorizon] = useState(7);
   const [wakeHm, setWakeHm] = useState("06:30");
   const [bedHm, setBedHm] = useState("23:00");
-  const [studyHours, setStudyHours] = useState(3);
+  const [studyHours, setStudyHours] = useState(0);
+  const hoursChosen = useRef(false);
+  const [blockingMinutes, setBlockingMinutes] = useState<number | null>(null);
+  const [savingGoal, setSavingGoal] = useState(false);
+  const syncTarget = useCallback(async () => {
+    if (!isFocusDesktopShell()) return;
+    await saveDailyFocusHours(studyHours);
+    setBlockingMinutes(Math.round(studyHours * 60));
+  }, [studyHours]);
+  const invalidateDraft = () => {
+    setProposal(null);
+    setAppliedForConfirm(false);
+    setError(null);
+    setStatus("Settings changed. Generate a new draft before applying.");
+  };
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"none" | "tasks" | "slices">("none");
   const [editsOpen, setEditsOpen] = useState(true);
   const [studyCount, setStudyCount] = useState<number | null>(null);
   const [liveStudyBlocks, setLiveStudyBlocks] = useState<GeminiStudyBlockInput[]>([]);
   const [routines, setRoutines] = useState<AiRoutineRow[]>([]);
+  const editRoutines = (next: (prev: AiRoutineRow[]) => AiRoutineRow[]) => {
+    invalidateDraft();
+    setRoutines(next);
+  };
   const [appliedKeys, setAppliedKeys] = useState<Set<string>>(() => new Set());
   const dirty = useRef(false);
+
+  useEffect(() => {
+    const tick = () => setTodayKey(ymdLocal(new Date()));
+    const timer = window.setInterval(tick, 30000);
+    document.addEventListener("visibilitychange", tick);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
+  }, []);
 
   const refreshStudyCount = useCallback(async (days: number) => {
     const start = startOfDay(new Date());
@@ -612,8 +718,17 @@ export function PlanGeminiPanel({
         if (!dirty.current) {
           setGoals(s.goals.trim() ? s.goals : seed);
         }
-        setProposal(s.proposal);
-        if (s.proposal?.horizon_days) setHorizon(s.proposal.horizon_days);
+        const active = currentDraft(s.proposal, s.proposal?.horizon_days || 7);
+        setProposal(active);
+        if (s.proposal && !active) setStatus("Earlier draft is outside today's range. Previewing today's routines and pacing.");
+        else if (active?.model === "CALT local") setStatus(active.note || "Local draft ready.");
+        if (active?.horizon_days) setHorizon(active.horizon_days);
+        if (!hoursChosen.current && active?.study_hours_per_day != null && (!active.applied || !isFocusDesktopShell())) {
+          hoursChosen.current = true;
+          setStudyHours(active.study_hours_per_day);
+        }
+        if (active?.wake_hm) setWakeHm(active.wake_hm);
+        if (active?.bedtime_hm) setBedHm(active.bedtime_hm);
       } catch (e) {
         if (!cancelled) console.debug("plan gemini load", e);
         if (!dirty.current) setGoals(seed);
@@ -624,16 +739,21 @@ export function PlanGeminiPanel({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [todayKey]);
 
   useEffect(() => {
     void refreshStudyCount(horizon);
-  }, [horizon, refreshStudyCount]);
+  }, [horizon, refreshStudyCount, todayKey]);
 
   useEffect(() => {
     if (!isFocusDesktopShell()) return;
     const update = () => {
       const snap = getFocusStatusSnapshot();
+      const target = (snap.softland?.goals as {daily_focus_minutes?: number} | undefined)?.daily_focus_minutes;
+      if (typeof target === "number") {
+        setBlockingMinutes(target);
+        if (!hoursChosen.current) setStudyHours(Math.min(8, Math.max(0, target / 60)));
+      }
       setEditsOpen(planEditsOpen(snap, isFreeDay(snap.softland)));
     };
     update();
@@ -670,6 +790,7 @@ export function PlanGeminiPanel({
   );
 
   const buildStudyBlocksPayload = useCallback(async () => {
+    if (studyHours === 0) return { study_blocks: [], usedPacing: false };
     let study_blocks = await loadStudyBlocks();
     let usedPacing = false;
     if (!study_blocks.length) {
@@ -695,7 +816,7 @@ export function PlanGeminiPanel({
       }
     }
     return { study_blocks, usedPacing };
-  }, [loadStudyBlocks, pacingSlots, horizon]);
+  }, [loadStudyBlocks, pacingSlots, horizon, studyHours]);
 
   /** Full JSON schedule for Gemini (live blocks + sleep + on routines + study windows). */
   const buildDayBlocksPayload = useCallback(async (): Promise<GeminiDayBlock[]> => {
@@ -746,7 +867,7 @@ export function PlanGeminiPanel({
         const e = hmToMin(r.end_time);
         if (s == null || e == null || e <= s) continue;
         push({
-          id: `routine-${r.id ?? r.title}-${date}`,
+          id: `routine-${r.fromDb ?? r.title}-${date}`,
           date,
           start: r.start_time,
           end: r.end_time,
@@ -756,7 +877,7 @@ export function PlanGeminiPanel({
           minutes: e - s,
         });
       }
-      const dayStudy = liveStudyBlocks.filter((b) => b.date === date);
+      const dayStudy = studyHours === 0 ? [] : liveStudyBlocks.filter((b) => b.date === date);
       const slots =
         dayStudy.length > 0
           ? dayStudy.map((b) => ({ start: b.start, end: b.end, id: b.id }))
@@ -785,9 +906,11 @@ export function PlanGeminiPanel({
       }));
     }
     return out;
-  }, [horizon, bedHm, wakeHm, routines, liveStudyBlocks, pacingSlots, proposal?.day_blocks]);
+  }, [horizon, bedHm, wakeHm, routines, liveStudyBlocks, pacingSlots, studyHours, proposal?.day_blocks]);
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (localOnly = false) => {
+    setProposal(null);
+    setAppliedForConfirm(false);
     setRunning(true);
     setError(null);
     setStatus(null);
@@ -795,8 +918,6 @@ export function PlanGeminiPanel({
       const { study_blocks, usedPacing } = await buildStudyBlocksPayload();
       // Fresh generate: ignore prior proposal day_blocks
       const day_blocks = await (async () => {
-        const prev = proposal?.day_blocks;
-        // temporarily clear preference by building without proposal
         const today = startOfDay(new Date());
         const days = Math.max(1, Math.min(horizon, 30));
         const end = addDays(today, days);
@@ -841,7 +962,7 @@ export function PlanGeminiPanel({
             const e = hmToMin(r.end_time);
             if (s == null || e == null || e <= s) continue;
             push({
-              id: `routine-${r.id ?? r.title}-${date}`,
+              id: `routine-${r.fromDb ?? r.title}-${date}`,
               date,
               start: r.start_time,
               end: r.end_time,
@@ -860,10 +981,10 @@ export function PlanGeminiPanel({
             });
           }
         }
-        void prev;
         return out;
       })();
       const s = await runPlanGemini({
+        local_only: localOnly,
         goals: goals.trim(),
         days: horizon,
         wake_hm: wakeHm,
@@ -872,14 +993,18 @@ export function PlanGeminiPanel({
         study_blocks,
         day_blocks,
       });
-      setProposal(s.proposal);
+      const active = currentDraft(s.proposal, horizon);
+      if (!active) throw new Error("No blocks for today. Try Local draft.");
+      setProposal(active);
       setAppliedKeys(new Set());
       setAppliedForConfirm(false);
       setChatDraft("");
       dirty.current = false;
       const nDay = s.proposal?.day_blocks?.length ?? 0;
       const sum = s.proposal?.assign_summary;
-      if (nDay) {
+      if (active.model === "CALT local") {
+        setStatus(active.note || "Local draft ready.");
+      } else if (nDay) {
         setStatus(
           `Full-day JSON · ${nDay} blocks` +
             (sum ? ` · ${sum.topics} topics → ${sum.slices} study slices` : "") +
@@ -930,7 +1055,9 @@ export function PlanGeminiPanel({
         if (!s.proposal) {
           throw new Error("Clarify returned no plan — try again or Re-generate.");
         }
-        setProposal(s.proposal);
+        const active = currentDraft(s.proposal, horizon);
+        if (!active) throw new Error("No blocks for today. Try Local draft.");
+        setProposal(active);
         setAppliedKeys(new Set());
         setChatDraft("");
         const nDay = s.proposal.day_blocks?.length ?? 0;
@@ -967,7 +1094,7 @@ export function PlanGeminiPanel({
     await sendChatMessage(chatDraft);
   }, [chatDraft, sendChatMessage]);
 
-  const assignments = proposal?.assignments ?? [];
+  const assignments = proposal?.assignments ?? NO_ASSIGNMENTS;
   const byDay = useMemo(() => {
     const map = new Map<string, GeminiAssignment[]>();
     for (const a of assignments) {
@@ -978,99 +1105,10 @@ export function PlanGeminiPanel({
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [assignments]);
 
-  const previewPack = useMemo(() => {
-    const today = startOfDay(new Date());
-    const days = Math.max(1, Math.min(horizon, 30));
-
-    if (assignments.length) {
-      const allSlices: PreviewSlice[] = assignments.map((a) => ({
-        date: a.date,
-        start: a.start,
-        end: a.end,
-        minutes: a.minutes,
-        title: a.block_title || a.title,
-        task_id: a.task_id,
-        category: a.category || "study",
-        custom_type: a.custom_type,
-      }));
-      const byDate = new Map<string, PreviewSlice[]>();
-      for (const s of allSlices) {
-        const list = byDate.get(s.date) || [];
-        list.push(s);
-        byDate.set(s.date, list);
-      }
-      const daysOut = [...byDate.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .slice(0, 5)
-        .map(([date, slices]) => {
-          const dayBlocks = liveStudyBlocks.filter((b) => b.date === date);
-          const slots: PreviewSlot[] =
-            dayBlocks.length > 0
-              ? dayBlocks.map((b) => ({ start: b.start, end: b.end }))
-              : pacingSlots;
-          return { date, slots, slices };
-        });
-      return {
-        source: "gemini" as const,
-        days: daysOut,
-        totalSlices: allSlices.length,
-        allSlices,
-        emptySlots: [] as { date: string; start: string; end: string }[],
-      };
-    }
-
-    const topics =
-      (proposal?.task_queue?.length
-        ? proposal.task_queue.map((t) => ({
-            task_id: t.task_id,
-            title: t.title,
-            estimated_minutes: t.estimated_minutes,
-          }))
-        : null) || parseGoalTopics(goals);
-
-    const slotsByDate: { date: string; slots: PreviewSlot[] }[] = [];
-    for (let i = 0; i < days; i++) {
-      const date = ymdLocal(addDays(today, i));
-      const dayBlocks = liveStudyBlocks.filter((b) => b.date === date);
-      const slots =
-        dayBlocks.length > 0
-          ? dayBlocks.map((b) => ({ start: b.start, end: b.end }))
-          : pacingSlots;
-      if (slots.length) slotsByDate.push({ date, slots });
-    }
-    const packed = topics.length ? dryPackOntoSlots(topics, slotsByDate) : [];
-    const byDate = new Map<string, PreviewSlice[]>();
-    for (const s of packed) {
-      const list = byDate.get(s.date) || [];
-      list.push(s);
-      byDate.set(s.date, list);
-    }
-    const daysOut = slotsByDate.slice(0, 5).map((d) => ({
-      date: d.date,
-      slots: d.slots,
-      slices: byDate.get(d.date) || [],
-    }));
-
-    // Empty study windows (no topic yet) still preview on the side calendar
-    const emptySlots: { date: string; start: string; end: string }[] = [];
-    if (!packed.length) {
-      for (const d of slotsByDate) {
-        for (const sl of d.slots) {
-          emptySlots.push({ date: d.date, start: sl.start, end: sl.end });
-        }
-      }
-    }
-
-    return {
-      source: liveStudyBlocks.length ? ("stamped" as const) : ("pacing" as const),
-      days: daysOut,
-      totalSlices: packed.length,
-      allSlices: packed,
-      emptySlots,
-    };
-  }, [assignments, liveStudyBlocks, pacingSlots, horizon, goals, proposal?.task_queue]);
-
   const calendarDraft = useMemo((): ProposedPlannerBlock[] => {
+    // An applied response may be a legacy preview reconstructed with an old default.
+    // Let the calendar show the actual saved blocks while today's plan is locked.
+    if (!editsOpen && (!proposal || proposal.applied)) return [];
     const geminiDays = proposal?.day_blocks;
     if (geminiDays?.length) {
       const out: ProposedPlannerBlock[] = [];
@@ -1085,22 +1123,36 @@ export function PlanGeminiPanel({
     const days = Math.max(1, Math.min(horizon, 30));
     const out: ProposedPlannerBlock[] = [];
 
-    // Selected routines → dashed on Schedule preview for each day in horizon
+    // Reserve routines first, then fit stamped or suggested slots into unoccupied minutes.
+    const slotsByDate: { date: string; slots: PreviewSlot[] }[] = [];
     for (let i = 0; i < days; i++) {
       const date = ymdLocal(addDays(today, i));
+      let free = [[wakeMin, bedMin]];
+      let left = Math.round(studyHours * 60);
+      const slots: PreviewSlot[] = [];
+      const reserve = (start: string, end: string, routine?: AiRoutineRow) => {
+        const s = hmToMin(start), e = hmToMin(end);
+        if (s == null || e == null || e <= s) return;
+        for (const [lo, hi] of free) {
+          const a = Math.max(s, lo), b = Math.min(e, hi, routine ? hi : a + left);
+          if (b - a < 5) continue;
+          if (routine) {
+            out.push({ title: routine.title, category: routine.category || "personal",
+              start_at: date + "T" + minToHm(a) + ":00", end_at: date + "T" + minToHm(b) + ":00", source: "routine" });
+          } else {
+            slots.push({start:minToHm(a), end:minToHm(b)});
+            left -= b - a;
+          }
+          free = free.flatMap(([x,y]) => [[x,Math.min(y,a)],[Math.max(x,b),y]]).filter(([x,y]) => x < y);
+        }
+      };
       for (const r of routines) {
-        if (!r.on) continue;
-        const s = hmToMin(r.start_time);
-        const e = hmToMin(r.end_time);
-        if (s == null || e == null || e <= s) continue;
-        out.push({
-          title: r.title,
-          category: r.category || "personal",
-          start_at: `${date}T${r.start_time}:00`,
-          end_at: `${date}T${r.end_time}:00`,
-          source: "routine",
-        });
+        if (r.on && !studyCategory(r.category) && r.category !== "sleep") reserve(r.start_time, r.end_time, r);
       }
+      for (const b of liveStudyBlocks) if (b.date === date) reserve(b.start, b.end);
+      for (const sl of pacingSlots) reserve(sl.start, sl.end);
+      if (left) reserve(wakeHm, bedHm);
+      slotsByDate.push({date, slots:slots.sort((a,b)=>a.start.localeCompare(b.start))});
     }
 
     // Overnight sleep ending each morning (so wake-on-top shows midnight→wake),
@@ -1132,86 +1184,28 @@ export function PlanGeminiPanel({
       });
     }
 
-    // Always show full pacing study windows (3h etc.), then topic slices on top of free time.
-    const slotDrafts: ProposedPlannerBlock[] = [];
-    for (let i = 0; i < days; i++) {
-      const date = ymdLocal(addDays(today, i));
-      const dayBlocks = liveStudyBlocks.filter((b) => b.date === date);
-      const slots =
-        dayBlocks.length > 0
-          ? dayBlocks.map((b) => ({ start: b.start, end: b.end }))
-          : pacingSlots;
-      for (const sl of slots) {
-        slotDrafts.push({
-          title: "Study",
-          category: "study",
-          start_at: `${date}T${sl.start}:00`,
-          end_at: `${date}T${sl.end}:00`,
-          source: "study",
-        });
-      }
-    }
-
-    if (previewPack.allSlices.length) {
-      // Topic slices replace overlapping capacity windows
-      const covered = new Set<string>();
-      for (const s of previewPack.allSlices) {
-        const key = `${s.date}|${s.start}|${s.end}`;
-        if (covered.has(key)) continue;
-        covered.add(key);
-        const cat = (s.category || "study").toLowerCase();
-        out.push({
-          title: s.title,
-          category: cat,
-          start_at: `${s.date}T${s.start}:00`,
-          end_at: `${s.date}T${s.end}:00`,
-          source: draftSourceForCategory(cat),
-        });
-      }
-      // Keep unfilled pacing capacity so 3h still reads as 3h
-      for (const slot of slotDrafts) {
-        const slotStart = hmToMin(hmFromIso(slot.start_at));
-        const slotEnd = hmToMin(hmFromIso(slot.end_at));
-        const date = ymdLocal(slot.start_at);
-        if (slotStart == null || slotEnd == null) continue;
-        const slices = previewPack.allSlices
-          .filter((s) => s.date === date)
-          .map((s) => ({ s: hmToMin(s.start)!, e: hmToMin(s.end)! }))
-          .filter((x) => Number.isFinite(x.s) && Number.isFinite(x.e))
-          .sort((a, b) => a.s - b.s);
-        let cursor = slotStart;
-        for (const sl of slices) {
-          if (sl.e <= slotStart || sl.s >= slotEnd) continue;
-          const gapEnd = Math.min(Math.max(sl.s, slotStart), slotEnd);
-          if (gapEnd - cursor >= 25) {
-            out.push({
-              title: "Study",
-              category: "study",
-              start_at: `${date}T${minToHm(cursor)}:00`,
-              end_at: `${date}T${minToHm(gapEnd)}:00`,
-              source: "study",
-            });
-          }
-          cursor = Math.max(cursor, Math.min(sl.e, slotEnd));
+    const slices = dryPackOntoSlots(parseGoalTopics(goals), slotsByDate);
+    for (const {date, slots} of slotsByDate) {
+      for (const slot of slots) {
+        let cursor = slot.start;
+        for (const slice of slices) {
+          if (slice.date !== date || slice.start < cursor || slice.end > slot.end) continue;
+          out.push({title: slice.title, category: "study", source: "study",
+            start_at: date + "T" + slice.start + ":00", end_at: date + "T" + slice.end + ":00"});
+          cursor = slice.end;
         }
-        if (slotEnd - cursor >= 25) {
-          out.push({
-            title: "Study",
-            category: "study",
-            start_at: `${date}T${minToHm(cursor)}:00`,
-            end_at: `${date}T${minToHm(slotEnd)}:00`,
-            source: "study",
-          });
-        }
+        if (cursor < slot.end) out.push({title: "Study", category: "study", source: "study",
+          start_at: date + "T" + cursor + ":00", end_at: date + "T" + slot.end + ":00"});
       }
-    } else {
-      out.push(...slotDrafts);
     }
     return out;
-  }, [previewPack, horizon, wakeHm, bedHm, liveStudyBlocks, pacingSlots, routines, proposal?.day_blocks]);
+  }, [editsOpen, proposal?.applied, goals, todayKey, studyHours, wakeMin, bedMin, horizon, wakeHm, bedHm, liveStudyBlocks, pacingSlots, routines, proposal?.day_blocks]);
 
   useEffect(() => {
-    onPreviewDraftChange?.(calendarDraft);
+    // All calendar views must interpret a Gemini wall-clock time in the same zone.
+    onPreviewDraftChange?.(calendarDraft.map(b => ({
+      ...b, start_at: new Date(b.start_at).toISOString(), end_at: new Date(b.end_at).toISOString(),
+    })));
   }, [calendarDraft, onPreviewDraftChange]);
 
   useEffect(() => {
@@ -1226,7 +1220,13 @@ export function PlanGeminiPanel({
   }, [onPreviewDraftChange, onGeneratingChange]);
 
   const applyAll = useCallback(async () => {
-    const dayBlocks = proposal?.day_blocks ?? [];
+    const active = currentDraft(proposal, horizon);
+    if (!active || (proposal?.day_blocks?.length || 0) !== active.day_blocks?.length ||
+        assignments.length !== active.assignments?.length) {
+      setError("The date or planning range changed. Generate a fresh draft before applying.");
+      return;
+    }
+    const dayBlocks = dedupeAndTrimOverlaps(active.day_blocks ?? []);
     if (!assignments.length && !dayBlocks.length) {
       setError("Generate a plan first.");
       return;
@@ -1235,6 +1235,12 @@ export function PlanGeminiPanel({
     setError(null);
     setStatus(null);
     try {
+      validateDraft(dayBlocks, studyHours);
+      const latest = await fetchPlanGemini();
+      if (!latest.proposal || latest.proposal.proposal_id !== active.proposal_id ||
+          latest.proposal.generated_at !== active.generated_at) {
+        throw new Error("The draft has changed. Reopen AI planning before applying.");
+      }
       // Prefer full-day JSON when Gemini returned day_blocks (edit everything).
       if (dayBlocks.length) {
         // Replace, don't stack — repeated Apply was painting side-by-side duplicates.
@@ -1246,11 +1252,7 @@ export function PlanGeminiPanel({
           ),
         ];
         for (const d of dates) {
-          try {
-            await clearPlannerDay(d);
-          } catch (e) {
-            console.debug("clear day before AI apply", d, e);
-          }
+          await clearPlannerDay(d);
         }
         let created = 0;
         const nextKeys = new Set<string>();
@@ -1303,12 +1305,22 @@ export function PlanGeminiPanel({
       let created = 0;
       const nextKeys = new Set(appliedKeys);
       const applied: GeminiAssignment[] = [];
-      for (const a of assignments) {
+      let lastAssignEnd = "";
+      const sortedAssignments = [...assignments].sort((a, b) =>
+        (a.date + a.start).localeCompare(b.date + b.start),
+      );
+      for (const a of sortedAssignments) {
         const key = `${a.date}|${a.start}|${a.task_id}`;
         if (nextKeys.has(key)) {
           applied.push(a);
           continue;
         }
+        const aStart = a.date + a.start;
+        const aEnd = a.date + a.end;
+        if (aEnd <= aStart || (lastAssignEnd && aStart < lastAssignEnd)) {
+          continue;
+        }
+        lastAssignEnd = aEnd;
         const cat = (a.category || "study").toLowerCase();
         const block = await createPlannerBlock({
           title: a.block_title || `${catBadgeLabel(cat, a.custom_type)} · ${a.title}`,
@@ -1343,6 +1355,8 @@ export function PlanGeminiPanel({
       setApplying(false);
     }
   }, [
+    proposal,
+    studyHours,
     assignments,
     appliedKeys,
     proposal?.proposal_id,
@@ -1353,8 +1367,9 @@ export function PlanGeminiPanel({
     horizon,
   ]);
 
-  const canRun = goals.trim().length >= 10 && !running && !applying && !chatting;
+  const canRun = loaded && goals.trim().length >= 10 && !running && !applying && !chatting;
   const canApply =
+    !savingGoal &&
     (assignments.length > 0 || (proposal?.day_blocks?.length ?? 0) > 0) &&
     editsOpen &&
     !applying &&
@@ -1368,6 +1383,9 @@ export function PlanGeminiPanel({
     !applying;
   const chatTurns = proposal?.chat ?? [];
   const missingSkeleton = studyCount === 0;
+  const plannedToday = (proposal?.day_blocks ?? []).reduce((total, b) =>
+    b.date === todayKey && studyCategory(b.category)
+      ? total + (b.minutes ?? blockMinutesSpan(b.start, b.end, b.overnight)) : total, 0);
 
   return (
     <section className="plan-gemini gloss-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/40">
@@ -1383,42 +1401,93 @@ export function PlanGeminiPanel({
           </span>
         ) : null}
       </header>
+      <div className="shrink-0" aria-live="polite">
+        {isFocusDesktopShell() && (
+          <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+            <span>Daily blocking goal · {blockingMinutes == null ? "Checking…" : blockingMinutes === 0 ? "Off" : (blockingMinutes / 60) + " h"}
+              {editsOpen && " · Confirming sets the goal from scheduled study time."}</span>
+            {!editsOpen && blockingMinutes !== Math.round(studyHours * 60) && (
+              <button type="button" className="rounded-lg border border-teal-400/40 px-3 py-1.5 text-teal-200"
+                disabled={applying || savingGoal || running || chatting}
+                onClick={async () => {
+                  setSavingGoal(true);
+                  setError(null);
+                  try {
+                    await syncTarget();
+                    setStatus("Today’s override saved. Calendar unchanged.");
+                    window.dispatchEvent(new Event(MORNING_UPDATED_EVENT));
+                  } catch (e) { setError(friendlyError(e)); }
+                  finally { setSavingGoal(false); }
+                }}>
+                {savingGoal ? "Saving…" : studyHours === 0 ? "Turn off for today" : "Set today’s goal to " + studyHours + " h"}
+              </button>
+            )}
+          </div>
+        )}
+        {proposal?.applied && !editsOpen ? (
+          <p className="text-xs text-muted-foreground">Showing the confirmed calendar. Changing the daily goal leaves these blocks in place.</p>
+        ) : proposal && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/20 bg-sky-400/10 px-3 py-2 text-xs text-sky-100">
+            <span>
+              Today’s draft · <strong className="tabular-nums">{plannedToday} / {Math.round(studyHours * 60)}</strong> min
+              {plannedToday < studyHours * 60 && " · partial"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void applyAll()}
+              disabled={!canApply}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/25 px-2.5 py-1 text-[11px] font-medium text-emerald-50 hover:bg-emerald-500/35 disabled:opacity-40"
+            >
+              {applying ? <Loader2 size={11} className="animate-spin" aria-hidden /> : <CalendarPlus size={11} aria-hidden />}
+              Apply to calendar
+            </button>
+          </div>
+        )}
+        {error ? (
+          <p role="alert" className="rounded-lg border border-rose-400/25 bg-rose-500/[0.06] px-2.5 py-2 text-[11px] text-rose-200">
+            {error}
+          </p>
+        ) : null}
+        {!error && status ? (
+          <p className="rounded-lg border border-emerald-400/20 bg-emerald-500/[0.06] px-2.5 py-2 text-[11px] text-emerald-100">
+            {status}
+          </p>
+        ) : null}
+      </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3.5 py-3">
-        <div className="flex gap-2 rounded-xl border border-sky-400/20 bg-sky-500/[0.07] px-3 py-2 text-[11px] leading-snug text-sky-100/95">
-          <Info size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden />
-          <p>
-            Gemini has <strong className="font-medium text-sky-50">leeway</strong> — it can rewrite routines,
-            invent custom blocks, and lay{" "}
-            <strong className="font-medium text-sky-50">ordered study</strong> wake→bed from your goals.
-            Manual stamps are only a starting sketch. SoftLand still follows each block&apos;s category and
-            time after Apply.
-          </p>
-        </div>
-
-        {missingSkeleton ? (
-          <div className="rounded-xl border border-sky-400/20 bg-sky-500/[0.07] px-3 py-2.5 text-[11px] text-sky-50">
-            <p className="leading-snug">
-              No stamped study windows yet — Gemini will invent ordered study from wake/bed + study hours and
-              your goals. Optional: seed a skeleton in Manual → Range first.
-            </p>
-            {onOpenManualRange ? (
-              <button
-                type="button"
-                onClick={onOpenManualRange}
-                className="mt-2 inline-flex items-center rounded-lg border border-sky-400/30 bg-sky-500/15 px-2.5 py-1 text-[10px] font-medium text-sky-50 hover:bg-sky-500/25"
-              >
-                Open Manual → Range
-              </button>
-            ) : null}
+        {missingSkeleton && studyHours > 0 && onOpenManualRange ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/20 bg-sky-500/[0.06] px-2.5 py-1.5 text-[11px] text-sky-100/90">
+            <span>Auto-placing study inside wake–bed window.</span>
+            <button
+              type="button"
+              onClick={onOpenManualRange}
+              className="rounded border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-50 hover:bg-sky-500/25"
+            >
+              Manual → Range
+            </button>
           </div>
         ) : studyCount != null ? (
           <p className="text-[10px] text-muted-foreground">
-            {studyCount} study block{studyCount === 1 ? "" : "s"} in horizon — Gemini may keep, move, or replace
-            them.
+            {studyCount} study block{studyCount === 1 ? "" : "s"} in horizon — Gemini may keep, move, or replace them.
           </p>
         ) : null}
 
+        <div className="rounded-xl border border-white/10 bg-black/20">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            aria-expanded={settingsOpen}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-white/[0.03]"
+          >
+            <span className="font-medium text-foreground">Schedule settings</span>
+            <span className="flex items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground">
+              {horizon}d · {studyHours}h/d · {fmtHm12(wakeHm)}–{fmtHm12(bedHm)} · {routines.filter((r) => r.on).length} routines
+              {settingsOpen ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+            </span>
+          </button>
+          {settingsOpen ? (
+            <div className="space-y-3 border-t border-white/10 px-3 py-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-[11px] text-muted-foreground">
             Horizon (days)
@@ -1427,7 +1496,7 @@ export function PlanGeminiPanel({
               min={1}
               max={30}
               value={horizon}
-              onChange={(e) => setHorizon(Number(e.target.value))}
+              onChange={(e) => { invalidateDraft(); setHorizon(Number(e.target.value)); }}
               className="w-full accent-violet-500"
             />
             <span className="tabular-nums text-foreground">
@@ -1450,15 +1519,20 @@ export function PlanGeminiPanel({
             ) : null}
             <input
               type="range"
-              min={1}
+              min={0}
               max={8}
               step={0.5}
               value={studyHours}
-              onChange={(e) => setStudyHours(Number(e.target.value))}
-              disabled={running}
+              onChange={(e) => {
+                hoursChosen.current = true;
+                invalidateDraft();
+                if (!editsOpen) setStatus("Save the blocking goal above to update Gate without changing your calendar.");
+                setStudyHours(Number(e.target.value));
+              }}
+              disabled={running || applying || savingGoal}
               className="w-full accent-violet-500 disabled:opacity-60"
             />
-            <span className="tabular-nums text-foreground">{studyHours} h pacing hint</span>
+            <span className="tabular-nums text-foreground">{studyHours === 0 ? "0 h · no study blocks" : `${studyHours} h daily limit`}</span>
           </label>
         </div>
 
@@ -1502,7 +1576,7 @@ export function PlanGeminiPanel({
               value={[snapMin(wakeMin), snapMin(bedMin)]}
               onValueChange={(vals) => {
                 const n = normalizeWakeBed(minToHm(snapMin(vals[0])), minToHm(snapMin(vals[1])));
-                setWakeHm(n.wake);
+                invalidateDraft(); setWakeHm(n.wake);
                 setBedHm(n.bed);
               }}
               className="relative py-1 [&_[data-slot=slider-track]]:h-2 [&_[data-slot=slider-track]]:bg-transparent [&_[data-slot=slider-range]]:bg-violet-500 [&_[data-slot=slider-thumb]]:size-4 [&_[data-slot=slider-thumb]]:border-violet-200 [&_[data-slot=slider-thumb]]:bg-violet-100"
@@ -1525,7 +1599,7 @@ export function PlanGeminiPanel({
                 value={wakeHm}
                 onChange={(e) => {
                   const n = normalizeWakeBed(e.target.value, bedHm);
-                  setWakeHm(n.wake);
+                  invalidateDraft(); setWakeHm(n.wake);
                   setBedHm(n.bed);
                 }}
                 className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-xs text-foreground"
@@ -1539,7 +1613,7 @@ export function PlanGeminiPanel({
                 value={bedHm}
                 onChange={(e) => {
                   const n = normalizeWakeBed(wakeHm, e.target.value);
-                  setWakeHm(n.wake);
+                  invalidateDraft(); setWakeHm(n.wake);
                   setBedHm(n.bed);
                 }}
                 className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-xs text-foreground"
@@ -1575,7 +1649,7 @@ export function PlanGeminiPanel({
                 <li
                   key={r.key}
                   className={cn(
-                    "flex items-center gap-2 rounded-lg border border-white/8 bg-black/25 px-2 py-1.5",
+                    "space-y-1.5 rounded-lg border border-white/8 bg-black/25 px-2.5 py-2",
                     running &&
                       r.on &&
                       "plan-ai-gen-row border-violet-400/40 bg-violet-500/[0.08]",
@@ -1586,58 +1660,62 @@ export function PlanGeminiPanel({
                       : undefined
                   }
                 >
-                  <input
-                    type="checkbox"
-                    checked={r.on}
-                    onChange={() =>
-                      setRoutines((prev) =>
-                        prev.map((x) => (x.key === r.key ? { ...x, on: !x.on } : x)),
-                      )
-                    }
-                    className="accent-violet-500"
-                    aria-label={`Include ${r.title}`}
-                  />
-                  <input
-                    type="text"
-                    value={r.title}
-                    onChange={(e) =>
-                      setRoutines((prev) =>
-                        prev.map((x) => (x.key === r.key ? { ...x, title: e.target.value } : x)),
-                      )
-                    }
-                    className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none"
-                  />
-                  <input
-                    type="time"
-                    value={r.start_time}
-                    onChange={(e) =>
-                      setRoutines((prev) =>
-                        prev.map((x) => (x.key === r.key ? { ...x, start_time: e.target.value } : x)),
-                      )
-                    }
-                    className="w-[5.5rem] rounded border border-white/10 bg-black/30 px-1 py-0.5 text-[10px] tabular-nums text-foreground"
-                  />
-                  <span className="text-[10px] text-muted-foreground">–</span>
-                  <input
-                    type="time"
-                    value={r.end_time}
-                    onChange={(e) =>
-                      setRoutines((prev) =>
-                        prev.map((x) => (x.key === r.key ? { ...x, end_time: e.target.value } : x)),
-                      )
-                    }
-                    className="w-[5.5rem] rounded border border-white/10 bg-black/30 px-1 py-0.5 text-[10px] tabular-nums text-foreground"
-                  />
-                  {!r.fromDb ? (
-                    <button
-                      type="button"
-                      onClick={() => setRoutines((prev) => prev.filter((x) => x.key !== r.key))}
-                      className="text-muted-foreground hover:text-rose-300"
-                      aria-label="Remove routine"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  ) : null}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={r.on}
+                      onChange={() =>
+                        editRoutines((prev) =>
+                          prev.map((x) => (x.key === r.key ? { ...x, on: !x.on } : x)),
+                        )
+                      }
+                      className="accent-violet-500"
+                      aria-label={`Include ${r.title}`}
+                    />
+                    <input
+                      type="text"
+                      value={r.title}
+                      onChange={(e) =>
+                        editRoutines((prev) =>
+                          prev.map((x) => (x.key === r.key ? { ...x, title: e.target.value } : x)),
+                        )
+                      }
+                      className="min-w-0 flex-1 bg-transparent text-xs font-medium text-foreground outline-none"
+                    />
+                    {!r.fromDb ? (
+                      <button
+                        type="button"
+                        onClick={() => editRoutines((prev) => prev.filter((x) => x.key !== r.key))}
+                        className="text-muted-foreground hover:text-rose-300"
+                        aria-label="Remove routine"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-1.5 pl-5">
+                    <input
+                      type="time"
+                      value={r.start_time}
+                      onChange={(e) =>
+                        editRoutines((prev) =>
+                          prev.map((x) => (x.key === r.key ? { ...x, start_time: e.target.value } : x)),
+                        )
+                      }
+                      className="rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+                    />
+                    <span className="text-[10px] text-muted-foreground">–</span>
+                    <input
+                      type="time"
+                      value={r.end_time}
+                      onChange={(e) =>
+                        editRoutines((prev) =>
+                          prev.map((x) => (x.key === r.key ? { ...x, end_time: e.target.value } : x)),
+                        )
+                      }
+                      className="rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+                    />
+                  </div>
                 </li>
               ))}
             </ul>
@@ -1649,7 +1727,7 @@ export function PlanGeminiPanel({
           <button
             type="button"
             onClick={() =>
-              setRoutines((prev) => [
+              editRoutines((prev) => [
                 ...prev,
                 {
                   key: `local-${Date.now()}`,
@@ -1667,6 +1745,9 @@ export function PlanGeminiPanel({
             Add routine
           </button>
         </div>
+            </div>
+          ) : null}
+        </div>
 
         <div className="space-y-1.5">
           <label htmlFor="plan-gemini-goals" className="text-[11px] text-muted-foreground">
@@ -1676,6 +1757,7 @@ export function PlanGeminiPanel({
             id="plan-gemini-goals"
             value={goals}
             onChange={(e) => {
+              invalidateDraft();
               dirty.current = true;
               setGoals(e.target.value);
             }}
@@ -1692,6 +1774,15 @@ export function PlanGeminiPanel({
             </p>
             <button
               type="button"
+              onClick={() => void run(true)}
+              disabled={!canRun}
+              title="Use goals and checked routines without contacting Gemini"
+              className="rounded-lg border border-sky-300/40 px-3 py-1.5 text-[11px] font-medium text-sky-100 disabled:opacity-40"
+            >
+              Local draft
+            </button>
+            <button
+              type="button"
               onClick={() => void run()}
               disabled={!canRun}
               className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600/80 px-3 py-1.5 text-[11px] font-medium text-violet-50 hover:bg-violet-600 disabled:opacity-40"
@@ -1702,16 +1793,7 @@ export function PlanGeminiPanel({
           </div>
         </div>
 
-        {error ? (
-          <p role="alert" className="rounded-lg border border-rose-400/25 bg-rose-500/[0.06] px-2.5 py-2 text-[11px] text-rose-200">
-            {error}
-          </p>
-        ) : null}
-        {status ? (
-          <p className="rounded-lg border border-emerald-400/20 bg-emerald-500/[0.06] px-2.5 py-2 text-[11px] text-emerald-100">
-            {status}
-          </p>
-        ) : null}
+
 
         {proposal ? (
           <div
@@ -1742,119 +1824,99 @@ export function PlanGeminiPanel({
               ))}
             </ol>
 
-            <div className="flex flex-wrap items-start gap-3">
-              {typeof proposal.realism_score === "number" ? (
-                <div
-                  className={cn("shrink-0 rounded-lg border px-2.5 py-1.5 text-center", SCORE_TONE(proposal.realism_score))}
-                >
-                  <p className="text-xl font-semibold tabular-nums leading-none">{proposal.realism_score}</p>
-                  <p className="mt-0.5 text-[9px] uppercase tracking-wider opacity-80">
-                    realism{proposal.confidence ? ` · ${proposal.confidence}` : ""}
-                  </p>
-                </div>
-              ) : null}
-              {proposal.reality_check ? (
-                <p className="min-w-0 flex-1 text-xs leading-relaxed text-foreground/90">{proposal.reality_check}</p>
-              ) : null}
-            </div>
-
-            {proposal.task_queue?.length ? (
-              <div className="space-y-1.5">
-                <p className="text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                  Task queue ({proposal.task_queue.length})
-                </p>
-                <ul className="space-y-1.5">
-                  {proposal.task_queue.map((t) => (
-                    <li
-                      key={t.task_id}
-                      className="rounded-lg border border-white/8 bg-black/25 px-2.5 py-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
-                          {catBadgeLabel(t.category || "study", t.custom_type)}
-                        </span>
-                        <span className="shrink-0 rounded-md border border-white/10 bg-black/40 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
-                          {t.estimated_minutes} min
-                        </span>
-                      </div>
-                      <p className="mt-1 truncate text-xs text-foreground">
-                        <span className="text-muted-foreground">{t.task_id}</span>
-                        <span className="text-muted-foreground/40"> — </span>
-                        {t.title}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
+            {/* Unified Chat-first Gemini workspace */}
             <div
               className={cn(
-                "space-y-2 rounded-xl border border-white/10 bg-black/20 px-3 py-2.5",
-                chatting && "border-violet-400/35",
+                "flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-black/25",
+                chatting && "border-violet-400/40",
               )}
               aria-busy={chatting}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="flex items-center gap-1.5 text-[11px] font-medium text-foreground/90">
-                  <MessageSquare size={12} className="text-violet-300" aria-hidden />
-                  Clarify with Gemini
-                </p>
-                <p className="text-[10px] text-muted-foreground">Edits the queue, then re-packs</p>
+              {/* Chat header with realism pill */}
+              <div className="flex items-center justify-between gap-2 border-b border-white/8 px-3 py-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <MessageSquare size={13} className="text-violet-300" aria-hidden />
+                  <span>Plan chat</span>
+                </div>
+                {typeof proposal.realism_score === "number" ? (
+                  <span
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums",
+                      SCORE_TONE(proposal.realism_score),
+                    )}
+                  >
+                    {proposal.realism_score} · {proposal.confidence || "realism"}
+                  </span>
+                ) : null}
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
+              {/* Chat messages stream */}
+              <div className="max-h-72 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-2.5">
+                {proposal.reality_check ? (
+                  <div className="mr-4 rounded-2xl rounded-tl-sm border border-white/8 bg-white/[0.04] px-3 py-2 text-xs leading-relaxed text-foreground/90">
+                    <span className="mb-1 block text-[9px] font-medium uppercase tracking-wider text-violet-300/80">
+                      Gemini
+                    </span>
+                    {proposal.reality_check}
+                  </div>
+                ) : null}
+
+                {chatTurns.map((turn, i) => (
+                  <div
+                    key={`${turn.role}-${i}`}
+                    className={cn(
+                      "rounded-2xl px-3 py-2 text-xs leading-relaxed",
+                      turn.role === "user"
+                        ? "ml-6 rounded-tr-sm bg-violet-600/25 text-violet-50"
+                        : "mr-4 rounded-tl-sm border border-white/8 bg-white/[0.04] text-foreground/90",
+                    )}
+                  >
+                    <span className="mb-0.5 block text-[9px] font-medium uppercase tracking-wider text-muted-foreground">
+                      {turn.role === "user" ? "You" : "Gemini"}
+                    </span>
+                    {turn.text}
+                  </div>
+                ))}
+
+                {/* Only show extra proposal questions not already in chatTurns */}
+                {(() => {
+                  const seen = new Set(chatTurns.map((t) => t.text.trim().toLowerCase()));
+                  const extra = (proposal.questions ?? [])
+                    .filter((q) => !seen.has(q.trim().toLowerCase()))
+                    .slice(0, 2);
+                  if (!extra.length) return null;
+                  return (
+                    <div className="mr-4 rounded-2xl rounded-tl-sm border border-violet-400/20 bg-violet-500/[0.07] px-3 py-2 text-xs leading-relaxed text-violet-100/90">
+                      <span className="mb-1 block text-[9px] font-medium uppercase tracking-wider text-violet-300">
+                        Gemini asks
+                      </span>
+                      <ul className="space-y-1">
+                        {extra.map((q, i) => (
+                          <li key={i}>{q}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Compact horizontal quick-reply chips */}
+              <div className="flex gap-1.5 overflow-x-auto border-t border-white/8 px-3 py-2 [scrollbar-width:none]">
                 {QUICK_CLARIFY.map((chip) => (
                   <button
                     key={chip.label}
                     type="button"
                     disabled={chatting || running || applying}
                     onClick={() => void sendChatMessage(chip.message)}
-                    className="rounded-full border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-[10px] font-medium text-violet-100 hover:bg-violet-500/20 disabled:opacity-40"
+                    className="shrink-0 rounded-full border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-[10px] font-medium text-violet-100 hover:bg-violet-500/20 disabled:opacity-40"
                   >
                     {chip.label}
                   </button>
                 ))}
               </div>
 
-              {chatTurns.length ? (
-                <ul className="max-h-44 space-y-1.5 overflow-y-auto overscroll-contain pr-0.5">
-                  {chatTurns.map((turn, i) => (
-                    <li
-                      key={`${turn.role}-${i}`}
-                      className={cn(
-                        "rounded-lg px-2.5 py-1.5 text-[11px] leading-snug",
-                        turn.role === "user"
-                          ? "ml-4 bg-violet-500/15 text-violet-50"
-                          : "mr-4 border border-white/8 bg-black/30 text-foreground/90",
-                      )}
-                    >
-                      <span className="mb-0.5 block text-[9px] uppercase tracking-wider text-muted-foreground">
-                        {turn.role === "user" ? "You" : "Gemini"}
-                      </span>
-                      {turn.text}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-[11px] leading-snug text-muted-foreground">
-                  Tap a chip, or type your own note. If chat says not found, restart{" "}
-                  <span className="font-medium text-foreground/80">start_phone_hub.bat</span>.
-                </p>
-              )}
-
-              {proposal.questions?.length ? (
-                <div className="space-y-1">
-                  <p className="text-[10px] text-muted-foreground">Gemini is asking</p>
-                  <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
-                    {proposal.questions.slice(0, 3).map((q, i) => (
-                      <li key={i}>{q}</li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-
-              <div className="flex items-end gap-2">
+              {/* Sleek chat composer */}
+              <div className="flex items-end gap-1.5 border-t border-white/8 bg-black/30 p-2">
                 <textarea
                   value={chatDraft}
                   onChange={(e) => setChatDraft(e.target.value)}
@@ -1864,80 +1926,120 @@ export function PlanGeminiPanel({
                       void sendChat();
                     }
                   }}
-                  rows={2}
+                  rows={1}
                   maxLength={2000}
                   disabled={chatting || running || applying}
-                  placeholder="e.g. Q12–Q20 are case numbers, ~40 min each, today only…"
-                  className="min-h-[2.5rem] min-w-0 flex-1 resize-y rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
-                  aria-label="Clarify plan with Gemini"
+                  placeholder="Tell Gemini what to change… (Enter to send)"
+                  className="min-h-[2.1rem] max-h-24 min-w-0 flex-1 resize-none rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-violet-400/50 focus:outline-none disabled:opacity-60"
+                  aria-label="Chat with Gemini to adjust plan"
                 />
                 <button
                   type="button"
                   onClick={() => void sendChat()}
                   disabled={!canChat}
-                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-violet-600/80 px-2.5 text-[11px] font-medium text-violet-50 hover:bg-violet-600 disabled:opacity-40"
+                  className="inline-flex h-[2.1rem] shrink-0 items-center gap-1 rounded-xl bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-40"
                 >
-                  {chatting ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <Send size={12} aria-hidden />}
-                  Send
+                  {chatting ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Send size={13} aria-hidden />}
                 </button>
               </div>
             </div>
 
-            {byDay.length ? (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                    Calendar slices ({assignments.length})
-                  </p>
-                  {onOpenCalendar ? (
-                    <button
-                      type="button"
-                      onClick={onOpenCalendar}
-                      className="text-[10px] text-muted-foreground hover:text-foreground"
-                    >
-                      Open calendar
-                    </button>
-                  ) : null}
+            {/* Compact Tasks / Slices drawer toggle */}
+            <div className="rounded-xl border border-white/10 bg-black/20">
+              <div className="flex items-center justify-between gap-1 p-1.5">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerTab((t) => (t === "tasks" ? "none" : "tasks"))}
+                    className={cn(
+                      "rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors",
+                      drawerTab === "tasks"
+                        ? "bg-white/10 text-foreground"
+                        : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
+                    )}
+                  >
+                    Tasks ({proposal.task_queue?.length ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerTab((t) => (t === "slices" ? "none" : "slices"))}
+                    className={cn(
+                      "rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors",
+                      drawerTab === "slices"
+                        ? "bg-white/10 text-foreground"
+                        : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
+                    )}
+                  >
+                    Slices ({assignments.length})
+                  </button>
                 </div>
-                {!editsOpen ? (
-                  <p className="text-[10px] text-amber-200/90">
-                    Today&apos;s plan is confirmed — calendar writes stay locked until a free day.
-                  </p>
+                {onOpenCalendar ? (
+                  <button
+                    type="button"
+                    onClick={onOpenCalendar}
+                    className="px-2 text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    Open calendar
+                  </button>
                 ) : null}
-                <ul className="space-y-2">
-                  {byDay.map(([date, items]) => (
-                    <li key={date} className="rounded-lg border border-white/8 bg-black/20 px-2.5 py-1.5">
-                      <p className="mb-1 text-[10px] font-medium text-muted-foreground">{dayLabel(date)}</p>
-                      <ul className="space-y-1">
-                        {items.map((a) => {
-                          const key = `${a.date}|${a.start}|${a.task_id}`;
-                          const done = appliedKeys.has(key);
-                          return (
-                            <li key={key} className="flex items-center justify-between gap-2 text-xs">
-                              <div className="min-w-0">
-                                <p className="truncate">{a.block_title}</p>
-                                <p className="text-[10px] tabular-nums text-muted-foreground">
-                                  {a.start}–{a.end}
-                                  <span className="text-muted-foreground/40"> · </span>
-                                  {a.minutes} min
-                                  <span className="text-muted-foreground/40"> · </span>
-                                  {a.category || "study"}
-                                </p>
-                              </div>
-                              {done ? <Check size={12} className="shrink-0 text-emerald-300" aria-hidden /> : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
+              </div>
+
+              {drawerTab === "tasks" && proposal.task_queue?.length ? (
+                <ul className="max-h-52 space-y-1.5 overflow-y-auto overscroll-contain border-t border-white/8 p-2">
+                  {proposal.task_queue.map((t) => (
+                    <li
+                      key={t.task_id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/8 bg-black/25 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs text-foreground">{t.title}</p>
+                        <span className="text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
+                          {catBadgeLabel(t.category || "study", t.custom_type)}
+                        </span>
+                      </div>
+                      <span className="shrink-0 rounded-md border border-white/10 bg-black/40 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                        {t.estimated_minutes} min
+                      </span>
                     </li>
                   ))}
                 </ul>
-              </div>
-            ) : (
-              <p className="rounded-lg border border-amber-400/20 bg-amber-500/[0.06] px-2.5 py-2 text-[11px] text-amber-100">
-                No slices packed yet — tap a clarify chip or raise study hours / stamp Manual → Range.
-              </p>
-            )}
+              ) : null}
+
+              {drawerTab === "slices" ? (
+                byDay.length ? (
+                  <ul className="max-h-56 space-y-2 overflow-y-auto overscroll-contain border-t border-white/8 p-2">
+                    {byDay.map(([date, items]) => (
+                      <li key={date} className="rounded-lg border border-white/8 bg-black/25 px-2.5 py-1.5">
+                        <p className="mb-1 text-[10px] font-medium text-muted-foreground">{dayLabel(date)}</p>
+                        <ul className="space-y-1">
+                          {items.map((a) => {
+                            const key = `${a.date}|${a.start}|${a.task_id}`;
+                            const done = appliedKeys.has(key);
+                            return (
+                              <li key={key} className="flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <p className="truncate">{a.block_title}</p>
+                                  <p className="text-[10px] tabular-nums text-muted-foreground">
+                                    {a.start}–{a.end} · {a.minutes} min · {a.category || "study"}
+                                  </p>
+                                </div>
+                                {done ? <Check size={12} className="shrink-0 text-emerald-300" aria-hidden /> : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="border-t border-white/8 px-3 py-2 text-[11px] text-amber-100">
+                    {studyHours === 0
+                      ? "No study requested. You can still apply sleep and routines."
+                      : "No study slices fit. Check your hours and routines."}
+                  </p>
+                )
+              ) : null}
+            </div>
 
             <div className="sticky bottom-0 z-10 -mx-1 space-y-2 rounded-xl border border-emerald-400/25 bg-emerald-950/80 px-3 py-2.5 backdrop-blur">
               <div className="flex flex-wrap items-center justify-between gap-2">

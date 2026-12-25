@@ -16,6 +16,7 @@ import {
 } from "../../lib/bodyCareVisionBus";
 import { isFocusSleeperActive, subscribeFocusSleeper } from "../../lib/focusSleeper";
 import { focusToast } from "../../lib/focusToast";
+import { checkHydrationReminder } from "../../lib/hydrationReminder";
 
 function notify(title: string, body: string) {
   // Desktop shell → tray balloon as CALT Focus; browser/Cursor → Web Notification host name.
@@ -79,7 +80,7 @@ export function BodyCareRuntime() {
         postureScore: typeof s.posture_score === "number" ? s.posture_score : 50,
         slouching: typeof s.posture_score === "number" ? s.posture_score < thr : false,
         attention: typeof s.attention_pct === "number" ? s.attention_pct : 0,
-        sitStandHint: normalizeHint(s.sit_stand_hint),
+        sitStandHint: s.calibrating ? "unknown" : normalizeHint(s.sit_stand_hint),
       };
     };
     void pull();
@@ -92,6 +93,7 @@ export function BodyCareRuntime() {
     const id = window.setInterval(() => {
       const p = loadBodyCarePrefs();
       const now = Date.now();
+      checkHydrationReminder(new Date(now));
       const human = readBodyCareVision();
       const sidecar = sidecarRef.current;
       const vision = sidecarLiveRef.current && sidecar ? sidecar : human;
@@ -101,7 +103,7 @@ export function BodyCareRuntime() {
 
       // --- Sit accumulator ---
       if (p.sitStandEnabled) {
-        if (camLive && vision.sitStandHint === "stand") {
+        if (camLive && (vision.sitStandHint === "stand" || (sidecarLiveRef.current && vision.sitStandHint === "unknown"))) {
           // Calibrated upper-body stand → freeze sit clock.
           awaySinceRef.current = null;
           if (sitSegmentStartRef.current != null) {

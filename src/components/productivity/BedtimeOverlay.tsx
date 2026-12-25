@@ -1,22 +1,36 @@
 import { useCallback, useEffect, useState } from "react";
-import { Moon, ShieldAlert } from "lucide-react";
+import { useNavigate } from "react-router";
+import { CalendarDays, Moon, ShieldAlert } from "lucide-react";
 import { emergencyWinddown } from "../../api/dayLoopClient";
 import { isFocusDesktopShell } from "../../utils/focusDesktopShell";
 import { isFocusEnforcerBridgeAvailable } from "../../lib/enforcerNativeCmd";
 import { invalidateFocusStatusBus } from "../../lib/focusStatusBus";
 import { useFocusStatus } from "../../hooks/useFocusStatus";
 
+const PEEK_KEY = "calt:bedtime-peek-focus:v1";
+
+function peekActive(): boolean {
+  try {
+    return sessionStorage.getItem(PEEK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Fullscreen sleep surface when SoftLand runtime.bedtime_active.
+ * SoftLand/Arm stay on. You can peek into Focus (Plan) without ending sleep rules.
  * Emergency: opens web minus distraction lists (confirm EMERGENCY).
  */
 export default function BedtimeOverlay() {
   const focus = isFocusDesktopShell();
+  const nav = useNavigate();
   const status = useFocusStatus();
   const loop = status.dayLoop;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [tomorrowTitles, setTomorrowTitles] = useState<string[]>([]);
+  const [peek, setPeek] = useState(peekActive);
 
   const refreshTomorrow = useCallback(async () => {
     if (!focus || !isFocusEnforcerBridgeAvailable()) return;
@@ -48,8 +62,20 @@ export default function BedtimeOverlay() {
   }, [refreshTomorrow, status.updatedAt]);
 
   if (!focus || !loop?.bedtime_active) return null;
+  // Peek: hide this sheet so Plan/Settings are usable; SoftLand bedtime stays enforced.
+  if (peek) return null;
 
   const doneTitles = (loop.tasks || []).filter((t) => t.done).map((t) => t.title);
+
+  function openFocusPeek() {
+    try {
+      sessionStorage.setItem(PEEK_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+    setPeek(true);
+    nav("/productivity?tab=plan");
+  }
 
   async function onEmergency() {
     const phrase = window.prompt("Type EMERGENCY to open the web (distractions still blocked):");
@@ -104,15 +130,28 @@ export default function BedtimeOverlay() {
         </div>
       ) : null}
       {err ? <p className="text-xs text-rose-300">{err}</p> : null}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void onEmergency()}
-        className="inline-flex items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2 text-sm text-rose-50 hover:bg-rose-500/25 disabled:opacity-50"
-      >
-        <ShieldAlert className="size-4" aria-hidden />
-        Emergency open (type EMERGENCY)
-      </button>
+      <div className="flex flex-col items-center gap-2">
+        <button
+          type="button"
+          onClick={openFocusPeek}
+          className="inline-flex items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/15 px-4 py-2 text-sm text-sky-50 hover:bg-sky-500/25"
+        >
+          <CalendarDays className="size-4" aria-hidden />
+          Open Plan (sleep rules stay on)
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onEmergency()}
+          className="inline-flex items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2 text-sm text-rose-50 hover:bg-rose-500/25 disabled:opacity-50"
+        >
+          <ShieldAlert className="size-4" aria-hidden />
+          Emergency open (type EMERGENCY)
+        </button>
+        <p className="max-w-sm text-[11px] text-sky-100/50">
+          Opening Plan only hides this screen. Sites and Armed apps stay blocked until wake.
+        </p>
+      </div>
     </div>
   );
 }

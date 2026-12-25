@@ -6,7 +6,6 @@ import { postMathOcr, type MathOcrResult } from "../../api/mathClient";
 import type { MathCanvasHandle } from "./types";
 import { lastBandBboxFromMetrics } from "./lastBandBbox";
 
-const IDLE_MS = 1400;
 const CONF_SILENCE = 0.45;
 
 type IdleMathOcrOpts = {
@@ -62,7 +61,7 @@ export function useIdleMathOcr(
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       void run();
-    }, IDLE_MS);
+    }, 1400);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };

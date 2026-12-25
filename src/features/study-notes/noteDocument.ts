@@ -22,8 +22,40 @@ const FENCE_BLOCK_RE = /```(\w*)[^\S\r\n]*\r?\n([\s\S]*?)```/g;
 
 export { repairNoteMarkdown };
 
+/**
+ * Clean Obsidian / export artifacts outside fenced code blocks:
+ * 1. Strip leading YAML frontmatter (`--- ... ---`).
+ * 2. Resolve `[[Target|Alias]]` -> `Alias` and `[[Target]]` -> `Target` so piped
+ *    wikilinks inside markdown tables don't split columns.
+ * 3. Un-flatten single-line tables (`| a | b | | --- | --- | | 1 | 2 |`).
+ */
+function cleanObsidianMarkdown(md: string): string {
+  // 1. Strip leading YAML frontmatter
+  let text = md.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n*/, "");
+
+  // Split by fenced code blocks so code/mermaid bodies are never modified
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  for (let i = 0; i < parts.length; i += 2) {
+    let seg = parts[i];
+    // 2. Wikilinks: [[Target|Alias]] -> Alias, [[Target]] -> Target
+    seg = seg.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2");
+    seg = seg.replace(/\[\[([^\]]+)\]\]/g, "$1");
+    // 3. Un-flatten single-line tables where rows were joined with `| |`
+    seg = seg.replace(/^(.*\|.*\|)\s+\|\s+(---[\s|:-]*\|.*)$/gm, "$1\n| $2");
+    seg = seg.replace(/(\|\s*---[\s|:-]*\|)\s+(\|.+)$/gm, (_, sep, rest) => {
+      const rows = rest.split(/\s*\|\s+\|\s*/).map((r: string) => {
+        const t = r.trim();
+        return `${t.startsWith("|") ? "" : "| "}${t}${t.endsWith("|") ? "" : " |"}`;
+      });
+      return `${sep}\n${rows.join("\n")}`;
+    });
+    parts[i] = seg;
+  }
+  return parts.join("");
+}
+
 export function prepareNoteMarkdown(raw: string): string {
-  return repairNoteMarkdown(raw);
+  return cleanObsidianMarkdown(repairNoteMarkdown(raw));
 }
 
 export function listFencedBlocks(markdown: string): FencedBlock[] {

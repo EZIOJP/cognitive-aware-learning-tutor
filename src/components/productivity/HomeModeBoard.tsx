@@ -20,6 +20,7 @@ import ActiveWorkSessionEnd from "./ActiveWorkSessionEnd";
 import { FocusJarvisPanel } from "./FocusJarvisPanel";
 import { FOCUS_LOCAL_LLM_HARD_OFF } from "../../lib/focusLocalLlmOff";
 import {
+  saveDailyFocusHours,
   GOALS_UPDATED_EVENT,
   loadProductivityGoals,
   persistProductivityGoals,
@@ -455,6 +456,9 @@ export default function HomeModeBoard({
   const [loop, setLoop] = useState<DayLoopSnapshot | null>(null);
   const [modeLabel, setModeLabel] = useState("—");
   const [active, setActive] = useState<PlannerBlock | null>(null);
+  const [goalInput, setGoalInput] = useState<string | null>(null);
+  const [goalSaving, setGoalSaving] = useState(false);
+  const [goalError, setGoalError] = useState("");
   const [dayBlocks, setDayBlocks] = useState<PlannerBlock[]>([]);
   const [loading, setLoading] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
@@ -675,14 +679,11 @@ export default function HomeModeBoard({
   const softlandGoalMin = Number(
     (status.softland?.goals as { daily_focus_minutes?: number } | undefined)?.daily_focus_minutes,
   );
-  const dailyFocusMin =
-    (typeof status.dayRollup?.daily_focus_minutes === "number" &&
-    status.dayRollup.daily_focus_minutes > 0
-      ? status.dayRollup.daily_focus_minutes
-      : Number.isFinite(softlandGoalMin) && softlandGoalMin > 0
-        ? softlandGoalMin
-        : 0) || 0;
-  const trackedForGoal = trackedMin ?? 0;
+  const dailyFocusMin = Number.isFinite(softlandGoalMin)
+    ? Math.max(0, softlandGoalMin)
+    : status.dayRollup?.daily_focus_minutes ?? 0;
+  const trackedForGoal = status.dayRollup?.productive_minutes ?? loop?.tracked_productive_minutes ?? 0;
+  const targetReached = dailyFocusMin > 0 && trackedForGoal >= dailyFocusMin;
 
   return (
     <div className="space-y-5">
@@ -707,7 +708,7 @@ export default function HomeModeBoard({
                 <span className="text-sm text-[color:var(--focus-teal-bright,#8fd6cc)]">
                   until {formatUntilClock(loop.free_until)}
                 </span>
-              ) : status.dayRollup?.goal_met ? (
+              ) : targetReached ? (
                 <span className="text-sm text-[color:var(--focus-teal-bright,#8fd6cc)]">goal met</span>
               ) : null}
               {loading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
@@ -715,18 +716,40 @@ export default function HomeModeBoard({
             <p className="mt-2 text-[15px] text-foreground/85 truncate" title={modeDetail}>
               {modeDetail}
             </p>
-            <p className="mt-1 text-[12px] text-muted-foreground">
-              {loop?.plan_confirmed ? "Plan locked" : "Plan open"}
-              {dailyFocusMin > 0 ? ` · goal ${dailyFocusMin}m` : ""}
+            <p className="mt-1 text-xs text-muted-foreground">
+              {loop?.plan_confirmed ? "Plan locked" : "Plan open"} · {formatHoursMins(planGoals.reduce((sum, b) => sum + blockPlannedMinutes(b), 0))} scheduled
             </p>
-            {!loop?.free_until &&
-            !status.dayRollup?.goal_met &&
-            dailyFocusMin > 0 &&
-            trackedForGoal < dailyFocusMin ? (
-              <p className="mt-1 text-[11px] text-muted-foreground/90">
-                Goal free at {dailyFocusMin}m tracked · now {trackedForGoal}m
-              </p>
-            ) : null}
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm tabular-nums">
+              <span>Daily goal · {dailyFocusMin ? formatHoursMins(dailyFocusMin) : "Off (0 min)"}</span>
+              <span className="text-muted-foreground">{trackedForGoal} min focused</span>
+              {dailyFocusMin > 0 && <span className="text-teal-300">{targetReached ? "Reached" : formatHoursMins(dailyFocusMin - trackedForGoal) + " left"}</span>}
+              {goalInput === null && <button type="button" className="rounded-md border border-teal-400/30 px-2 py-1 text-xs text-teal-200 hover:bg-teal-400/10"
+                onClick={() => { setGoalError(""); setGoalInput(String(dailyFocusMin / 60)); }}>Edit goal</button>}
+            </div>
+            {goalInput !== null && <form className="mt-2 flex flex-wrap items-center gap-2 text-sm" onSubmit={async e => {
+              e.preventDefault();
+              const hours = Number(goalInput);
+              if (goalSaving || !goalInput.trim() || !Number.isFinite(hours)) return;
+              if (hours < 0 || hours > 16 || (hours > 0 && hours < 0.25)) {
+                setGoalError("Choose 0 to turn the goal off, or 0.25 to 16 hours.");
+                return;
+              }
+              setGoalSaving(true);
+              setGoalError("");
+              try {
+                await saveDailyFocusHours(hours);
+                setGoalInput(null);
+              } catch (err) { setGoalError(err instanceof Error ? err.message : "Could not save the daily goal."); }
+              finally { setGoalSaving(false); }
+            }}>
+              <label>Today’s hours <input type="number" min="0" max="16" step="any" required autoFocus
+                className="w-24 rounded border border-white/20 bg-background px-2 py-1" value={goalInput}
+                disabled={goalSaving} onChange={e => setGoalInput(e.target.value)} /></label>
+              <button className="rounded bg-teal-300 px-3 py-1 text-black" disabled={goalSaving}>{goalSaving ? "Saving…" : "Save"}</button>
+              <button type="button" disabled={goalSaving} onClick={() => {setGoalInput(null);setGoalError("");}}>Cancel</button>
+              <span className="text-xs text-muted-foreground">Zero unlocks today. Tomorrow’s confirmed plan sets a new target.</span>
+              {goalError && <span role="alert" className="text-rose-300">{goalError}</span>}
+            </form>}
             {hint ? (
               <p className="mt-1.5 text-[11px] text-amber-100/90">{hint}</p>
             ) : null}
@@ -751,6 +774,7 @@ export default function HomeModeBoard({
           sleepHours={sleepHours}
           sleepScore={sleepScore}
           goalsStatus={goalsStatus}
+          focusProgress={{ target: dailyFocusMin, productive: trackedForGoal }}
         />
 
         <DayRemainingBar />

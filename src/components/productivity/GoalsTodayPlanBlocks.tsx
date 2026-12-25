@@ -259,26 +259,16 @@ export function GoalsTodayPlanBlocks({
     focusHours > 0 ? Math.min(100, Math.round((effectiveHours / focusHours) * 100)) : 0;
   const met = focusHours > 0 && effectiveHours >= focusHours;
 
-  const clampFocusHours = useCallback(
-    (hours: number) => {
-      const ceiling = hasRoutineCap ? availableHours : 16;
-      const next = Math.round(Math.max(0.5, hours) * 10) / 10;
-      return Math.min(ceiling, next);
-    },
-    [availableHours, hasRoutineCap],
-  );
+  const clampFocusHours = useCallback((hours: number) => {
+    // The saved daily goal can be zero and is independent of the remaining hours tonight.
+    const next = Math.round(Math.max(0, hours) * 10) / 10;
+    return Math.min(16, next);
+  }, []);
 
   const bumpFocus = (dir: 1 | -1) => {
     const next = Math.round((focusHours + dir * 0.5) * 10) / 10;
     onFocusHoursChange(clampFocusHours(next));
   };
-
-  // Keep stored goal ≤ routine-gap capacity once today's routines are known.
-  useEffect(() => {
-    if (loading || !hasRoutineCap) return;
-    if (focusHours <= availableHours + 0.05) return;
-    onFocusHoursChange(availableHours);
-  }, [loading, hasRoutineCap, availableHours, focusHours, onFocusHoursChange]);
 
   const runSync = useCallback(async () => {
     if (syncingRef.current) return;
@@ -504,7 +494,7 @@ export function GoalsTodayPlanBlocks({
               className="mt-0.5 flex items-baseline gap-1.5"
               title={
                 hasRoutineCap
-                  ? `Goal / free time between first and last routine (${availableHours.toFixed(1)}h gaps)`
+                  ? `Daily focus goal / remaining routine-free time today (${availableHours.toFixed(1)}h left)`
                   : "Daily focus goal hours"
               }
             >
@@ -535,7 +525,7 @@ export function GoalsTodayPlanBlocks({
               <button
                 type="button"
                 onClick={() => bumpFocus(1)}
-                disabled={hasRoutineCap && focusHours >= availableHours - 0.05}
+                disabled={focusHours >= 16}
                 className="px-2 py-1 hover:bg-white/5 text-muted-foreground hover:text-foreground disabled:opacity-35"
                 aria-label="Increase daily focus"
               >
@@ -544,7 +534,7 @@ export function GoalsTodayPlanBlocks({
               <button
                 type="button"
                 onClick={() => bumpFocus(-1)}
-                disabled={focusHours <= 0.5}
+                disabled={focusHours <= 0}
                 className="px-2 py-1 border-t border-white/10 hover:bg-white/5 text-muted-foreground hover:text-foreground disabled:opacity-35"
                 aria-label="Decrease daily focus"
               >
@@ -553,7 +543,7 @@ export function GoalsTodayPlanBlocks({
             </div>
             <button
               type="button"
-              disabled={applying || loading}
+              disabled={applying || loading || goalMins === 0}
               onClick={() => void runSync()}
               title="Allocate study/work blocks to match focus hours (routines untouched)"
               className="inline-flex items-center gap-1 rounded-lg bg-amber-600/80 hover:bg-amber-600 px-2.5 py-1.5 text-[11px] font-medium text-amber-50 disabled:opacity-50"

@@ -15,10 +15,11 @@ export type AppSettings = {
 };
 
 const DEFAULTS: AppSettings = {
-  baseUrl: "http://192.168.0.110:8000",
+  // Focus wearables hub (Amazfit → Google Fit → Health Connect → here)
+  baseUrl: "http://192.168.0.110:8765",
   jwt: "",
   wearableKey: "calt-local-wearables",
-  preferHub: false,
+  preferHub: true,
 };
 
 export async function loadSettings(): Promise<AppSettings> {

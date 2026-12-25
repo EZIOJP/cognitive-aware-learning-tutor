@@ -86,25 +86,27 @@ export function PlannerDayTrack({
     return () => window.clearInterval(id);
   }, [dayKey, height, lead, railHours]);
 
-  // Initial scroll: prefer sleep / anchor minute so overnight Amazfit sleep isn't off-screen.
+  // Initial scroll: anchored minute (wake / sleep) pinned near the top of the viewport.
   // Otherwise jump to "now" so today isn't stuck on empty midnight.
   useEffect(() => {
     const n = new Date();
     const key = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
     const isToday = key === dayKey;
     let mins: number | null = null;
-    if (scrollToMinute != null && Number.isFinite(scrollToMinute)) {
+    const pinned = scrollToMinute != null && Number.isFinite(scrollToMinute);
+    if (pinned) {
       // scrollToMinute is minutes on the extended rail (can be negative → lead).
-      mins = Math.max(0, Math.min(railHours * 60 - 1, scrollToMinute + lead * 60));
+      mins = Math.max(0, Math.min(railHours * 60 - 1, (scrollToMinute as number) + lead * 60));
     } else if (isToday) {
       mins = n.getHours() * 60 + n.getMinutes() + lead * 60;
     } else {
       return;
     }
     const top = (mins / (railHours * 60)) * height;
-    const id = window.requestAnimationFrame(() => {
+
+    const scrollOnce = () => {
       const track = bodyRef.current?.closest(".planner-day-track") as HTMLElement | null;
-      if (!track) return;
+      if (!track) return false;
       let node: HTMLElement | null = track.parentElement;
       while (node && node !== document.body) {
         const style = window.getComputedStyle(node);
@@ -115,14 +117,34 @@ export function PlannerDayTrack({
             track.getBoundingClientRect().top -
             node.getBoundingClientRect().top +
             node.scrollTop;
-          const target = Math.max(0, trackTop + top - Math.min(120, node.clientHeight * 0.25));
+          // Wake/sleep anchors sit at the top; "now" keeps a little headroom.
+          const pad = pinned ? 10 : Math.min(120, node.clientHeight * 0.25);
+          const target = Math.max(0, trackTop + top - pad);
           node.scrollTo({ top: target, behavior: "auto" });
-          break;
+          return true;
         }
         node = node.parentElement;
       }
+      return false;
+    };
+
+    let cancelled = false;
+    const id = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      if (scrollOnce()) return;
+      // Layout may still be settling in the Plan split pane.
+      window.setTimeout(() => {
+        if (!cancelled) scrollOnce();
+      }, 80);
     });
-    return () => window.cancelAnimationFrame(id);
+    const retry = window.setTimeout(() => {
+      if (!cancelled) scrollOnce();
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(id);
+      window.clearTimeout(retry);
+    };
   }, [dayKey, height, bodyRef, scrollToMinute, lead, railHours]);
 
   return (

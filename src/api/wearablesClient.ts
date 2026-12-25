@@ -362,11 +362,15 @@ export async function fetchWearableDay(localDate: string): Promise<WearableDay |
       const res = await fetch(focusDataUrl(path), { cache: "no-store" });
       if (res.ok) {
         const j = (await res.json()) as WearableDay;
-        if (j && typeof j === "object") return j;
+        if (j && typeof j === "object" &&
+            (j.local_date === day || (!j.local_date && day !== todayKey))) return j;
       }
       if (day === todayKey) {
         const alt = await fetch(focusDataUrl(`wearable_days/${day}.json`), { cache: "no-store" });
-        if (alt.ok) return (await alt.json()) as WearableDay;
+        if (alt.ok) {
+          const row = (await alt.json()) as WearableDay | null;
+          if (row && (!row.local_date || row.local_date === day)) return row;
+        }
       }
       return null;
     } catch {

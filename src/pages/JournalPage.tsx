@@ -220,7 +220,8 @@ export function JournalPage() {
         {loading ? (
           <div className="h-48 rounded-xl bg-white/5 animate-pulse" />
         ) : (
-          <section className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1.45fr)_minmax(20rem,0.85fr)] items-start">
+          <section className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-5 min-w-0">
             <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
               <span>Today&apos;s entry</span>
               <span className="inline-flex items-center gap-1 tabular-nums">
@@ -241,7 +242,7 @@ export function JournalPage() {
               }}
             />
             <textarea
-              className="w-full h-64 text-sm bg-black/30 border border-white/10 rounded-lg p-3 resize-y leading-relaxed text-foreground"
+              className="w-full min-h-[20rem] h-[42vh] text-sm bg-black/30 border border-white/10 rounded-lg p-3 resize-y leading-relaxed text-foreground"
               placeholder="How was your day? Gratitude, struggles, prayers, plans for tomorrow…"
               value={journalContent}
               onChange={(e) => {
@@ -266,10 +267,8 @@ export function JournalPage() {
               {saving ? "Saving…" : dirty ? "Save now" : "Saved"}
             </button>
           </section>
-        )}
 
-        {!loading && (
-          <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 space-y-3">
+          <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 space-y-3 min-w-0">
             <div>
               <h2 className="text-sm font-semibold">Previous entries log</h2>
               <p className="text-xs text-muted-foreground mt-0.5">
@@ -303,6 +302,7 @@ export function JournalPage() {
               </ul>
             )}
           </section>
+          </div>
         )}
       </div>
     </ScrollPage>

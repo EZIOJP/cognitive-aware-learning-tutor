@@ -589,11 +589,11 @@ export function ProductivityPolicyPanel({ onSaved, variant = "all" }: Props) {
             Daily goal
             <input
               type="number"
-              min={15}
+              min={0}
               max={960}
               value={policy.daily_goal_minutes ?? 240}
               onChange={(e) =>
-                setPolicy({ ...policy, daily_goal_minutes: Number(e.target.value) || 240 })
+                setPolicy({ ...policy, daily_goal_minutes: e.target.valueAsNumber || (e.target.value === "0" ? 0 : 240) })
               }
               className="w-20 rounded border border-white/10 bg-black/30 px-2 py-1"
             />

@@ -6,6 +6,7 @@ import { PlannerRemindersPanel } from "./PlannerRemindersPanel";
 import { FocusLlmHostPanel } from "./FocusLlmHostPanel";
 import { FocusJarvisPanel } from "./FocusJarvisPanel";
 import { FocusOpenJarvisPanel } from "./FocusOpenJarvisPanel";
+import { FOCUS_LOCAL_LLM_HARD_OFF } from "../../lib/focusLocalLlmOff";
 import { FocusTelegramRemotePanel } from "./FocusTelegramRemotePanel";
 import { FocusEmailReportPanel } from "./FocusEmailReportPanel";
 import { QuitHowToPanel } from "./QuitHowToPanel";
@@ -18,6 +19,10 @@ import { FocusImportUpdatePanel } from "./FocusImportUpdatePanel";
 import { BodyCarePanel } from "./BodyCarePanel";
 import { DesktopManagedBanner } from "./DesktopManagedBanner";
 import { FocusOwnerProfilePanel } from "./FocusOwnerProfilePanel";
+import {
+  LearningImportExportCard,
+  LearningSettingsPanel,
+} from "./settings/LearningSettingsPanel";
 import MakeSettingsApp, {
   parseSettingsSection,
   type SettingsSectionId,
@@ -174,6 +179,8 @@ export function ProductivitySettingsTab(props: ProductivitySettingsTabProps) {
 
       <FocusImportUpdatePanel />
 
+      <LearningImportExportCard compact />
+
       <div className="space-y-2 rounded-xl border border-border/50 bg-background/35 p-4">
         <h3 className="font-semibold flex items-center gap-2 text-sm">
           <Terminal size={15} className="text-sky-400" />
@@ -227,24 +234,26 @@ export function ProductivitySettingsTab(props: ProductivitySettingsTabProps) {
 
   const advancedContent: ReactNode = (
     <div className="space-y-6">
-      <Chunk title="Voice & LLM" hint="Optional. Home brief / Jarvis use this when enabled.">
-        <div className="space-y-4">
-          <FocusLlmHostPanel />
-          <FocusJarvisPanel variant="settings" />
-        </div>
-      </Chunk>
+      {!FOCUS_LOCAL_LLM_HARD_OFF && (
+        <Chunk title="Voice & LLM" hint="Optional. Home brief / Jarvis use this when enabled.">
+          <div className="space-y-4">
+            <FocusLlmHostPanel />
+            <FocusJarvisPanel variant="settings" />
+          </div>
+        </Chunk>
+      )}
 
       <details className="rounded-xl border border-border/50 bg-background/25 p-4 group">
         <summary className="cursor-pointer text-sm font-medium list-none flex items-center justify-between">
           Remote & email
           <span className="text-[11px] text-muted-foreground font-normal group-open:hidden">
-            Telegram · daily mail · OpenJarvis
+            Telegram · daily mail
           </span>
         </summary>
         <div className="mt-4 space-y-4">
           <FocusTelegramRemotePanel />
           <FocusEmailReportPanel />
-          <FocusOpenJarvisPanel />
+          {!FOCUS_LOCAL_LLM_HARD_OFF && <FocusOpenJarvisPanel />}
         </div>
       </details>
 
@@ -281,6 +290,7 @@ export function ProductivitySettingsTab(props: ProductivitySettingsTabProps) {
         onSectionChange={props.onSectionChange}
         onPolicySaved={props.onPolicySaved}
         dayContent={dayContent}
+        learningContent={<LearningSettingsPanel />}
         profileContent={
           <div className="settings-chrome__card">
             <FocusOwnerProfilePanel />

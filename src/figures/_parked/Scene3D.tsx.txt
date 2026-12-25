@@ -1,0 +1,155 @@
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import type { FigureSpec } from "./schema";
+
+let activeWebglCount = 0;
+const MAX_WEBGL_CONTEXTS = 4;
+
+export function Scene3D({
+  spec,
+  onContextLost,
+}: {
+  spec: FigureSpec;
+  onContextLost?: () => void;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [w0, setW0] = useState<number>(spec.plane?.w0 ?? 0);
+  const [budgetExceeded, setBudgetExceeded] = useState(false);
+  const slider = spec.sliders.find((s) => s.bind === "plane.w0");
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    if (activeWebglCount >= MAX_WEBGL_CONTEXTS) {
+      setBudgetExceeded(true);
+      return;
+    }
+    setBudgetExceeded(false);
+    activeWebglCount += 1;
+
+    const width = host.clientWidth || 520;
+    const height = 320;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+    camera.position.set(16, 14, 18);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    host.innerHTML = "";
+    host.appendChild(renderer.domElement);
+
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      onContextLost?.();
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onLost);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.7);
+    dir.position.set(10, 20, 15);
+    scene.add(dir);
+
+    // Axes + grid
+    scene.add(new THREE.AxesHelper(10));
+    const grid = new THREE.GridHelper(20, 10, 0x475569, 0x334155);
+    scene.add(grid);
+
+    // Plane w·x + w0 = 0
+    if (spec.plane) {
+      const [wx, wy, wz] = spec.plane.w;
+      const normal = new THREE.Vector3(wx, wy, wz);
+      const len = normal.length() || 1;
+      const unit = normal.clone().divideScalar(len);
+      const planeGeom = new THREE.PlaneGeometry(16, 16, 12, 12);
+      const planeMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.35,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(planeGeom, planeMat);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), unit);
+      mesh.position.copy(unit.clone().multiplyScalar(-w0 / len));
+      scene.add(mesh);
+
+      if (spec.plane.show.includes("wireframe")) {
+        const wire = new THREE.LineSegments(
+          new THREE.WireframeGeometry(planeGeom),
+          new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45 }),
+        );
+        wire.quaternion.copy(mesh.quaternion);
+        wire.position.copy(mesh.position);
+        scene.add(wire);
+      }
+
+      if (spec.plane.show.includes("normal")) {
+        const arrow = new THREE.ArrowHelper(unit, mesh.position, 5, 0xf59e0b, 1.1, 0.6);
+        scene.add(arrow);
+      }
+    }
+
+    // Points
+    const sphereGeom = new THREE.SphereGeometry(0.45, 16, 16);
+    const sphereMat = new THREE.MeshStandardMaterial({ color: 0x34d399 });
+    for (const p of spec.points) {
+      const m = new THREE.Mesh(sphereGeom, sphereMat);
+      m.position.set(p.at[0] ?? 0, p.at[1] ?? 0, p.at[2] ?? 0);
+      scene.add(m);
+    }
+
+    let raf = 0;
+    const animate = () => {
+      raf = window.requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      renderer.domElement.removeEventListener("webglcontextlost", onLost);
+      controls.dispose();
+      renderer.dispose();
+      host.innerHTML = "";
+      activeWebglCount = Math.max(0, activeWebglCount - 1);
+    };
+  }, [spec, w0, onContextLost]);
+
+  if (budgetExceeded) {
+    return (
+      <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs text-muted-foreground">
+        3D scene paused (WebGL budget of {MAX_WEBGL_CONTEXTS} active scenes reached — scroll another 3D figure off-screen to interact).
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <div
+        ref={hostRef}
+        className="h-[320px] w-full overflow-hidden rounded-xl border border-border bg-background/80"
+      />
+      {slider && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {slider.label || slider.bind} = <strong className="text-foreground">{w0.toFixed(1)}</strong>
+          </span>
+          <input
+            type="range"
+            min={slider.range[0]}
+            max={slider.range[1]}
+            step={slider.step}
+            value={w0}
+            onChange={(e) => setW0(Number(e.target.value))}
+            className="flex-1"
+          />
+        </div>
+      )}
+    </div>
+  );
+}

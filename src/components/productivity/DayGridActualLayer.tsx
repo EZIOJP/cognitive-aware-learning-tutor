@@ -12,10 +12,13 @@ type Props = {
   /** Plan blocks split onto the 0–60 minute X-axis (2D track). */
   planSegs?: PlanHourSeg[];
   focusedPlanId?: number | null;
+  /** Pulse draft plan segments while AI Generate runs. */
+  draftGenerating?: boolean;
   containerRef: RefObject<HTMLDivElement | null>;
   onSegmentClick: (seg: SessionSegment, hourStart: Date, el: HTMLElement) => void;
   onOverflowClick: (hidden: SessionSegment[], hourStart: Date, el: HTMLElement) => void;
   onPlanSegClick?: (seg: PlanHourSeg, el: HTMLElement) => void;
+  onPlanSegLongPress?: (seg: PlanHourSeg, el: HTMLElement) => void;
 };
 
 type SlotGeom = { top: number; height: number; left: number; width: number; railHour?: number };
@@ -132,10 +135,12 @@ export function DayGridActualLayer({
   slices,
   planSegs = [],
   focusedPlanId = null,
+  draftGenerating = false,
   containerRef,
   onSegmentClick,
   onOverflowClick,
   onPlanSegClick,
+  onPlanSegLongPress,
 }: Props) {
   const dayKey = format(day, "yyyy-MM-dd");
   const daySlices = useMemo(() => slicesForDay(slices, dayKey), [slices, dayKey]);
@@ -283,7 +288,9 @@ export function DayGridActualLayer({
                   key={`plan-${p.blockId}-${p.hour}-${p.start_min}-${p.end_min}`}
                   seg={p}
                   focused={focusedPlanId === p.blockId}
+                  generating={draftGenerating}
                   onClick={onPlanSegClick}
+                  onLongPress={onPlanSegLongPress}
                 />
               ))}
               {slice ? (

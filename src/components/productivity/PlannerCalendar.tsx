@@ -33,7 +33,7 @@ import {
   actualStackTimeSpan,
   eventsOverlapForFocus,
   draftCoveredBySavedBlocks,
-  savedCoveredByDrafts,
+  toDayString,
   intervalsInHour,
   intervalDisplayName,
   fmtDurationMinutes,
@@ -705,13 +705,27 @@ export function PlannerCalendar({
   // Minute bar uses CSS grid (--planner-hour-col) to clear the hour gutter;
   // no JS lane measurement needed for the header axis.
 
+  // Apply replaces a whole day. Never mix yesterday's saved slots or excess
+  // study back into an AI preview just because the new plan leaves a gap.
+  const visibleBlocks = useMemo(() => {
+    if (!preferDrafts || !draftBlocks?.length) return blocks;
+    const days = new Set(draftBlocks.map(b => toDayString(parseApiDate(b.start_at))));
+    const first = [...days].sort()[0];
+    // The previous evening is added just to paint the first morning's sleep.
+    const lead = draftBlocks.find(b => b.category === "sleep" &&
+      toDayString(parseApiDate(b.start_at)) === first && toDayString(parseApiDate(b.end_at)) > first);
+    if (lead && days.size > 1) days.delete(first);
+    return blocks.filter(b => {
+      const start = parseApiDate(b.start_at);
+      if (days.has(toDayString(start))) return false;
+      return !lead || parseApiDate(b.end_at) <= parseApiDate(lead.start_at) || start >= parseApiDate(lead.end_at);
+    });
+  }, [blocks, draftBlocks, preferDrafts]);
+
   const events: CalendarEvent[] = useMemo(() => {
-    const showDrafts = Boolean(draftBlocks?.length);
-    const hideSavedUnderDrafts = preferDrafts && showDrafts;
     const planned: CalendarEvent[] = effectiveShowPlanned
-      ? blocks
+      ? visibleBlocks
           .filter((b) => b.status !== "rolled")
-          .filter((b) => !(hideSavedUnderDrafts && savedCoveredByDrafts(b, draftBlocks)))
           .map((b) => ({
             id: b.id,
             title: eventTitle(b),
@@ -798,6 +812,7 @@ export function PlannerCalendar({
 
     return [...planned, ...draftEvents, ...actualEvents];
   }, [
+    visibleBlocks,
     blocks,
     actuals,
     effectiveShowActual,
@@ -864,12 +879,8 @@ export function PlannerCalendar({
 
   const planHourSegs = useMemo(() => {
     if (!use2dLayer || !effectiveShowPlanned) return [];
-    const saved =
-      preferDrafts && draftBlocks?.length
-        ? blocks.filter((b) => !savedCoveredByDrafts(b, draftBlocks))
-        : blocks;
-    return planBlocksToHourSegs(saved, date, draftBlocks);
-  }, [use2dLayer, effectiveShowPlanned, blocks, date, draftBlocks, preferDrafts]);
+    return planBlocksToHourSegs(visibleBlocks, date, draftBlocks);
+  }, [use2dLayer, effectiveShowPlanned, visibleBlocks, date, draftBlocks]);
 
   const openSegmentPeek = useCallback(
     (
@@ -1303,7 +1314,7 @@ export function PlannerCalendar({
         </div>
         <PlanningDayAgenda
           day={date}
-          blocks={blocks}
+          blocks={visibleBlocks}
           draftBlocks={draftBlocks}
           preferDrafts={preferDrafts}
           loading={loading}

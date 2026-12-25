@@ -1042,18 +1042,7 @@ export async function fetchProductivityPolicy(): Promise<ProductivityPolicy> {
   if (isFocusDesktopShell()) {
     try {
       const { focusDataUrl } = await import("../utils/focusDataUrl");
-      let goalMin = 240;
-      try {
-        const raw = localStorage.getItem("productivity:goals:v1");
-        if (raw) {
-          const parsed = JSON.parse(raw) as { focusHoursPerDay?: number };
-          if (typeof parsed.focusHoursPerDay === "number" && parsed.focusHoursPerDay > 0) {
-            goalMin = Math.round(parsed.focusHoursPerDay * 60);
-          }
-        }
-      } catch {
-        /* default */
-      }
+      let goalMin = 0;
       let softlandOn = true;
       let exes: string[] = [];
       try {
@@ -1064,8 +1053,8 @@ export async function fetchProductivityPolicy(): Promise<ProductivityPolicy> {
             goals?: { daily_focus_minutes?: number };
           };
           if (typeof j.softland_enabled === "boolean") softlandOn = j.softland_enabled;
-          const mins = Number(j.goals?.daily_focus_minutes);
-          if (Number.isFinite(mins) && mins > 0) goalMin = mins;
+          const mins = j.goals?.daily_focus_minutes;
+          if (typeof mins === "number" && Number.isFinite(mins) && mins >= 0) goalMin = mins;
         }
       } catch {
         /* ignore */
@@ -1128,24 +1117,14 @@ export async function fetchDistractionGate(): Promise<DistractionGate> {
       const { enforcerNativeCmd, isFocusEnforcerBridgeAvailable } = await import(
         "../lib/enforcerNativeCmd"
       );
-      let dailyGoal = 240;
-      try {
-        const raw = localStorage.getItem("productivity:goals:v1");
-        if (raw) {
-          const parsed = JSON.parse(raw) as { focusHoursPerDay?: number };
-          if (typeof parsed.focusHoursPerDay === "number" && parsed.focusHoursPerDay > 0) {
-            dailyGoal = Math.round(parsed.focusHoursPerDay * 60);
-          }
-        }
-      } catch {
-        /* default */
-      }
+      let dailyGoal = 0;
       try {
         const r = await fetch(focusDataUrl("softland_policy.json"), { cache: "no-store" });
         if (r.ok) {
           const j = (await r.json()) as { goals?: { daily_focus_minutes?: number } };
-          const mins = Number(j.goals?.daily_focus_minutes);
-          if (Number.isFinite(mins) && mins > 0) dailyGoal = mins;
+          const mins = j.goals?.daily_focus_minutes;
+          if (mins == null) dailyGoal = 0;
+          else if (typeof mins === "number" && Number.isFinite(mins) && mins >= 0) dailyGoal = mins;
         }
       } catch {
         /* ignore */
@@ -1200,7 +1179,8 @@ export async function fetchDistractionGate(): Promise<DistractionGate> {
         /* ignore */
       }
       const remaining = Math.max(0, dailyGoal - productive);
-      const unlocked = Boolean(rollup?.day_unlocked || rollup?.goal_met || rewardActive || passToday);
+      const timedFree = freeUntil != null && Date.parse(freeUntil) > Date.now();
+      const unlocked = Boolean(timedFree || rollup?.day_unlocked || rollup?.goal_met || rewardActive || passToday);
       const today = new Date();
       const day = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
       return {
@@ -1701,8 +1681,24 @@ export async function saveProductivityPolicy(
       }
     }
     if (typeof body.daily_goal_minutes === "number") {
-      const minutes = Math.min(960, Math.max(15, Math.round(body.daily_goal_minutes)));
-      const hours = Math.round((minutes / 60) * 10) / 10;
+      const minutes = body.daily_goal_minutes === 0 ? 0 : Math.min(960, Math.max(15, Math.round(body.daily_goal_minutes)));
+      const r = await fetch(focusDataUrl("softland_policy.json"), { cache: "no-store" });
+      if (!r.ok) throw new Error("Could not read the current focus goal.");
+      const { goals } = await r.json();
+      if (!goals || typeof goals !== "object" || Array.isArray(goals))
+        throw new Error("Missing desktop goals. Refresh CALT Focus.");
+      const now = new Date();
+      const today = [now.getFullYear(), String(now.getMonth()+1).padStart(2,"0"), String(now.getDate()).padStart(2,"0")].join("-");
+      if (goals.daily_focus_minutes !== minutes || (minutes === 0 && goals.focus_override_for_date !== today)) {
+        const res = await enforcerNativeCmd("softland.patch_goals", {
+          goals: { ...goals, daily_focus_minutes: minutes, goal_met: false,
+            focus_override_for_date: minutes === 0 || goals.plan_confirmed_for_date === today ? today : null },
+        });
+        if (!res?.ok) throw new Error(String(res?.error || "Could not save daily focus"));
+        const { invalidateFocusStatusBus } = await import("../lib/focusStatusBus");
+        invalidateFocusStatusBus();
+      }
+      const hours = minutes / 60;
       try {
         const raw = localStorage.getItem("productivity:goals:v1");
         const parsed = raw ? JSON.parse(raw) : {};
@@ -1717,26 +1713,6 @@ export async function saveProductivityPolicy(
         );
       } catch {
         /* ignore */
-      }
-      let goalsObj: Record<string, unknown> = {
-        daily_focus_minutes: minutes,
-        goal_met: false,
-        bible_done: false,
-      };
-      try {
-        const r = await fetch(focusDataUrl("softland_policy.json"), { cache: "no-store" });
-        if (r.ok) {
-          const j = (await r.json()) as { goals?: Record<string, unknown> };
-          if (j.goals && typeof j.goals === "object") {
-            goalsObj = { ...j.goals, daily_focus_minutes: minutes };
-          }
-        }
-      } catch {
-        /* defaults */
-      }
-      const res = await enforcerNativeCmd("softland.patch_goals", { goals: goalsObj });
-      if (res && res.ok === false) {
-        throw new Error(String(res.error || "softland.patch_goals failed"));
       }
     }
     const current = await fetchProductivityPolicy();

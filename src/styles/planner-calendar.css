@@ -1471,6 +1471,70 @@
   box-shadow: none;
 }
 
+/* AI Generate/Re-generate — pulse routine + study drafts so packing is obvious */
+@keyframes plan-draft-generating {
+  0%,
+  100% {
+    opacity: 0.55;
+    filter: brightness(0.92) saturate(0.95);
+  }
+  50% {
+    opacity: 1;
+    filter: brightness(1.14) saturate(1.08);
+  }
+}
+
+@keyframes plan-draft-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -40% 0;
+  }
+}
+
+@keyframes plan-ai-gen-row {
+  0%,
+  100% {
+    border-color: rgba(167, 139, 250, 0.28);
+    box-shadow: none;
+  }
+  50% {
+    border-color: rgba(196, 181, 253, 0.7);
+    box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.22);
+  }
+}
+
+.planner-calendar-wrap[data-draft-generating="1"] .hour-seg-plan--draft,
+.planner-calendar-wrap .hour-seg-plan--generating,
+.planner-calendar-wrap .rbc-event.planner-draft-event--generating {
+  animation: plan-draft-generating 1.15s ease-in-out infinite;
+  position: relative;
+  overflow: hidden;
+}
+
+.planner-calendar-wrap[data-draft-generating="1"] .hour-seg-plan--draft::after,
+.planner-calendar-wrap .hour-seg-plan--generating::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    transparent 38%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 62%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  animation: plan-draft-shimmer 1.35s linear infinite;
+}
+
+.plan-ai-gen-row {
+  animation: plan-ai-gen-row 1.15s ease-in-out infinite;
+}
+
 .planner-calendar-wrap .hour-seg-plan--faded {
   opacity: 0.55;
   filter: saturate(0.7);

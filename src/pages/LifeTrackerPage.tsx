@@ -13,9 +13,11 @@ import {
   type WearableDay,
 } from "../api/wearablesClient";
 import { WatchDayDumpCard } from "../components/life/WatchDayDumpCard";
+import { BodyCareDayCard } from "../components/life/BodyCareDayCard";
 import { TrackerDayBoard } from "../components/life/TrackerDayBoard";
 import { HealthServerToggle } from "../components/life/HealthServerToggle";
 import { isFocusDesktopShell } from "../utils/focusDesktopShell";
+import { focusDataUrl } from "../utils/focusDataUrl";
 import {
   ChevronLeft,
   ChevronRight,
@@ -24,6 +26,76 @@ import {
   Watch,
 } from "lucide-react";
 import { useEaster, useLongPress } from "../easter";
+
+type ScaleReading = {
+  id: string;
+  kilograms: number | null;
+  metrics?: Record<string, number>;
+  measured_at: string;
+  source: string;
+};
+
+const scaleMetricLabels: Record<string, string> = {
+  body_fat_percent: "Body fat|%", muscle_percent: "Muscle|%", muscle_kg: "Muscle mass| kg",
+  fat_free_kg: "Fat-free mass| kg", soft_lean_kg: "Soft lean mass| kg",
+  body_water_kg: "Body water| kg", basal_metabolism_kj: "Basal metabolism| kJ",
+  impedance_ohm: "Impedance| Ω", bmi: "BMI|", height_m: "Height| m",
+};
+
+function ScaleReadingsCard() {
+  const [readings, setReadings] = useState<ScaleReading[]>([]);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const response = await fetch(focusDataUrl("scale_measurements.json"), { cache: "no-store" });
+        if (!response.ok) return;
+        const data = (await response.json()) as { readings?: ScaleReading[] };
+        if (active && Array.isArray(data.readings)) setReadings(data.readings.slice(0, 5));
+      } catch {
+        // Keep the last readings while the PC Hub is restarting.
+      }
+    };
+    void refresh();
+    const interval = window.setInterval(refresh, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  if (!readings.length) return null;
+  return (
+    <section className="gloss-panel rounded-2xl p-5">
+      <h2 className="font-semibold">Scale readings</h2>
+      <ul className="mt-2 divide-y divide-border/50">
+        {readings.map((reading) => (
+          <li key={reading.id} className="space-y-1 py-2 text-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="font-medium tabular-nums">
+                {typeof reading.kilograms === "number" ? `${reading.kilograms.toFixed(2)} kg` : "Body composition"}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {new Date(reading.measured_at).toLocaleString()} · {reading.source === "health_connect" ? "Health Connect" : reading.source === "bluetooth" ? "Bluetooth" : "Manual"}
+              </span>
+            </div>
+            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {Object.entries(reading.metrics ?? {}).map(([key, value]) => {
+                if (!scaleMetricLabels[key] || !Number.isFinite(value)) return null;
+                const [label, unit] = scaleMetricLabels[key].split("|");
+                return <div key={key} className="flex items-baseline gap-1">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="tabular-nums">{value.toLocaleString(undefined, { maximumFractionDigits: 3 })}{unit}</dd>
+                </div>;
+              })}
+            </dl>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 function localDateKey(d = new Date()): string {
   const y = d.getFullYear();
@@ -72,7 +144,7 @@ function emptyEntry(date: string): DailyEntry {
   return {
     date,
     sleepHours: 0,
-    sleepQuality: 3,
+    sleepQuality: 0,
     exerciseMinutes: 0,
     waterGlasses: 0,
     mealsHealthy: 0,
@@ -95,7 +167,7 @@ function apiToEntry(row: LifeDailyApi | null, fallbackDate: string): DailyEntry 
     ...base,
     date: (row.date || fallbackDate).slice(0, 10),
     sleepHours: row.sleep_hours ?? 0,
-    sleepQuality: row.sleep_quality ?? 3,
+    sleepQuality: row.sleep_quality ?? 0,
     exerciseMinutes: row.exercise_minutes ?? 0,
     waterGlasses: row.water_glasses ?? 0,
     mealsHealthy: row.meals_healthy ?? 0,
@@ -268,7 +340,7 @@ export function LifeTrackerPage() {
           : "life-tracker-page h-full min-h-0 overflow-y-auto bg-background text-foreground"
       }
     >
-      <div className="life-tracker-shell mx-auto w-full max-w-6xl space-y-5 pb-10">
+      <div className="life-tracker-shell w-full max-w-none space-y-5 pb-10">
         <header className="life-tracker-hero">
           <div className="life-tracker-hero__copy">
             <span className="life-tracker-hero__eyebrow">Life</span>
@@ -337,6 +409,7 @@ export function LifeTrackerPage() {
 
         <div className="life-tracker-overview grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(20rem,0.85fr)]">
           <div className="space-y-5 min-w-0">
+            {focusShell && isToday && <ScaleReadingsCard />}
             <section className="life-tracker-watch gloss-panel rounded-2xl p-5">
               <div className="life-tracker-section-heading">
                 <div>
@@ -360,6 +433,9 @@ export function LifeTrackerPage() {
                   void loadHistory();
                 }}
               />
+              <div className="mt-3">
+                <BodyCareDayCard day={selectedDay} />
+              </div>
             </section>
 
             <section className="gloss-panel rounded-2xl p-5">

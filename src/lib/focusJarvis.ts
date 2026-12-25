@@ -63,13 +63,15 @@ export const DEFAULT_JARVIS: FocusJarvisPrefs = {
   karmaOrb: false,
   speak: true,
   autoBrief: true,
-  voiceMode: "jarvis",
+  voiceMode: "nvidia",
   voiceURI: "",
   rate: 0.92,
   pitch: 0.88,
   nvidiaApiKey: DEFAULT_NVIDIA_TTS_API_KEY,
   nvidiaVoice: DEFAULT_NVIDIA_VOICE,
 };
+
+const NVIDIA_DEFAULT_MIGRATION_KEY = "calt:focus-jarvis:nvidia-voice-v1";
 
 export const FOCUS_JARVIS_PREFS_EVENT = "calt:focus-jarvis-updated";
 
@@ -83,8 +85,15 @@ export function loadFocusJarvisPrefs(): FocusJarvisPrefs {
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) return { ...DEFAULT_JARVIS };
     const p = JSON.parse(raw) as Partial<FocusJarvisPrefs>;
-    const mode: JarvisVoiceMode =
+    let mode: JarvisVoiceMode =
       p.voiceMode === "nvidia" ? "nvidia" : p.voiceMode === "normal" ? "normal" : "jarvis";
+    if (localStorage.getItem(NVIDIA_DEFAULT_MIGRATION_KEY) !== "1") {
+      localStorage.setItem(NVIDIA_DEFAULT_MIGRATION_KEY, "1");
+      if (mode !== "nvidia") {
+        mode = "nvidia";
+        localStorage.setItem(LS_KEY, JSON.stringify({ ...p, voiceMode: "nvidia" }));
+      }
+    }
     return {
       enabled: typeof p.enabled === "boolean" ? p.enabled : DEFAULT_JARVIS.enabled,
       karmaOrb: typeof p.karmaOrb === "boolean" ? p.karmaOrb : DEFAULT_JARVIS.karmaOrb,
@@ -249,9 +258,145 @@ function speakViaSpeechSynthesis(trimmed: string, prefs: FocusJarvisPrefs): void
   void whenVoicesReady().then(() => speakNow());
 }
 
+// --- 2-Layer NVIDIA TTS Cache (1: pre-cached disk wavs via calt-data, 2: IndexedDB) ---
+const TTS_IDB_NAME = "calt-nvidia-tts-cache-v1";
+const TTS_IDB_STORE = "audio";
+let staticManifestPromise: Promise<Record<string, { file: string; voice: string; norm: string }>> | null = null;
+
+function normTtsKey(voice: string, text: string): string {
+  return `${voice}|${text.trim().replace(/\s+/g, " ").toLowerCase()}`;
+}
+
+async function loadStaticTtsManifest(): Promise<Record<string, { file: string; voice: string; norm: string }>> {
+  if (!staticManifestPromise) {
+    staticManifestPromise = (async () => {
+      try {
+        const { focusDataUrl } = await import("../utils/focusDataUrl");
+        const res = await fetch(focusDataUrl("tts_cache/manifest.json"), { cache: "no-store" });
+        if (!res.ok) return {};
+        const j = (await res.json()) as {
+          entries?: Record<string, { file?: string; voice?: string; norm?: string }>;
+        };
+        const out: Record<string, { file: string; voice: string; norm: string }> = {};
+        for (const e of Object.values(j.entries || {})) {
+          if (e?.file && e?.voice && e?.norm) {
+            out[`${e.voice}|${e.norm}`] = { file: e.file, voice: e.voice, norm: e.norm };
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    })();
+  }
+  return staticManifestPromise;
+}
+
+function openTtsDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") {
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(TTS_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(TTS_IDB_STORE)) {
+          req.result.createObjectStore(TTS_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGetAudio(key: string): Promise<ArrayBuffer | null> {
+  const db = await openTtsDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(TTS_IDB_STORE, "readonly");
+      const req = tx.objectStore(TTS_IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result instanceof ArrayBuffer ? req.result : null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPutAudio(key: string, buf: ArrayBuffer): Promise<void> {
+  const db = await openTtsDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(TTS_IDB_STORE, "readwrite");
+      tx.objectStore(TTS_IDB_STORE).put(buf, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function playWavBytes(bytes: Uint8Array): Promise<boolean> {
+  jarvisStop();
+  const blob = new Blob([bytes], { type: "audio/wav" });
+  const blobUrl = URL.createObjectURL(blob);
+  currentAudioUrl = blobUrl;
+  const audio = new Audio(blobUrl);
+  currentAudioElement = audio;
+  audio.onended = () => {
+    if (currentAudioElement === audio) currentAudioElement = null;
+    if (currentAudioUrl === blobUrl) {
+      URL.revokeObjectURL(blobUrl);
+      currentAudioUrl = null;
+    }
+  };
+  audio.onerror = () => {
+    if (currentAudioElement === audio) currentAudioElement = null;
+  };
+  await audio.play();
+  return true;
+}
+
 async function speakNvidiaTts(text: string, prefs: FocusJarvisPrefs): Promise<boolean> {
   const apiKey = prefs.nvidiaApiKey || DEFAULT_NVIDIA_TTS_API_KEY;
   const voice = prefs.nvidiaVoice || DEFAULT_NVIDIA_VOICE;
+  const key = normTtsKey(voice, text);
+
+  // Layer 1: Pre-cached static NVIDIA wav on disk (instant, works offline)
+  try {
+    const manifest = await loadStaticTtsManifest();
+    const hit = manifest[key];
+    if (hit) {
+      const { focusDataUrl } = await import("../utils/focusDataUrl");
+      const resp = await fetch(focusDataUrl(`tts_cache/${hit.file}`));
+      if (resp.ok) {
+        const ab = await resp.arrayBuffer();
+        if (ab.byteLength > 500) {
+          return await playWavBytes(new Uint8Array(ab));
+        }
+      }
+    }
+  } catch {
+    /* fall through to IDB */
+  }
+
+  // Layer 2: IndexedDB cache for previously spoken dynamic lines
+  try {
+    const cached = await idbGetAudio(key);
+    if (cached && cached.byteLength > 500) {
+      return await playWavBytes(new Uint8Array(cached));
+    }
+  } catch {
+    /* fall through to network */
+  }
+
   let lang = "en-US";
   if (voice.includes("HI-IN")) lang = "hi-IN";
   else if (voice.includes("FR-FR")) lang = "fr-FR";
@@ -286,34 +431,14 @@ async function speakNvidiaTts(text: string, prefs: FocusJarvisPrefs): Promise<bo
   }
 
   try {
-    jarvisStop();
     const binaryStr = atob(res.body);
     const len = binaryStr.length;
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
       bytes[i] = binaryStr.charCodeAt(i);
     }
-    const blob = new Blob([bytes], { type: "audio/wav" });
-    const blobUrl = URL.createObjectURL(blob);
-    currentAudioUrl = blobUrl;
-    const audio = new Audio(blobUrl);
-    currentAudioElement = audio;
-    audio.onended = () => {
-      if (currentAudioElement === audio) {
-        currentAudioElement = null;
-      }
-      if (currentAudioUrl === blobUrl) {
-        URL.revokeObjectURL(blobUrl);
-        currentAudioUrl = null;
-      }
-    };
-    audio.onerror = () => {
-      if (currentAudioElement === audio) {
-        currentAudioElement = null;
-      }
-    };
-    await audio.play();
-    return true;
+    void idbPutAudio(key, bytes.buffer.slice(0));
+    return await playWavBytes(bytes);
   } catch (err) {
     console.warn("NVIDIA TTS audio playback failed:", err);
     return false;
@@ -463,14 +588,9 @@ export async function jarvisBrief(
     return { line: "", source: "canned", error: "jarvis_off" };
   }
   const fallback = cannedBrief(ctx);
-  let llm = loadFocusLlmHostPrefs();
-  {
-    const { ensureOpenJarvisBrain } = await import("./focusOpenJarvisBrain");
-    const synced = await ensureOpenJarvisBrain(llm.model);
-    if (synced.ok) llm = synced.prefs;
-    else if (!llm.enabled || !llm.baseUrl) llm = ensureFocusLlmBrainOn();
-  }
-  if (!llm.enabled) {
+  const llm = loadFocusLlmHostPrefs();
+  // Never auto-start local AI daemons when AI is turned off (saves RAM/VRAM).
+  if (!llm.enabled || !llm.baseUrl) {
     return { line: fallback, source: "canned" };
   }
   const r = await openJarvisFocusChat(
@@ -511,17 +631,11 @@ export async function jarvisChat(
   if (!prefs.enabled) {
     return { line: "", source: "canned", error: "jarvis_off" };
   }
-  let llm = loadFocusLlmHostPrefs();
-  // Auto-start `jarvis start` if needed, then chat via native :8000 (no GUI).
-  {
-    const { ensureOpenJarvisBrain } = await import("./focusOpenJarvisBrain");
-    const synced = await ensureOpenJarvisBrain(llm.model);
-    if (synced.ok) llm = synced.prefs;
-    else if (!llm.enabled || !llm.baseUrl) llm = ensureFocusLlmBrainOn();
-  }
+  const llm = loadFocusLlmHostPrefs();
+  // Respect AI-off default: do not auto-spawn OpenJarvis/Ollama in the background.
   if (!llm.enabled || !llm.baseUrl) {
     return {
-      line: "AI brain still off — open Settings → Advanced → Voice & LLM, or type help.",
+      line: "AI brain is off to save memory. Only Gemini in the Plan phase is active.",
       source: "canned",
       error: "llm_disabled",
     };

@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "plot1d",
+  "caption": "The derivative is the slope of the tangent. The area under the curve is an integral.",
+  "view": { "x": [-3, 3], "y": [-1, 9] },
+  "base": ["curve"],
+  "curve": { "poly": [0, 0, 1], "domain": [-3, 3], "tangent_at": 1, "area_from": 0 },
+  "steps": [
+    { "say": "This is the curve y equals x squared.", "show": ["curve", "tangent"], "hold": 0.6 },
+    { "say": "At x equals one, the tangent has slope two. Sliding the point moves the tangent with it.", "set": { "tangent_x": 2 }, "highlight": "P", "hold": 0.8 },
+    { "say": "Next, shade the area from zero up to the point.", "show": ["curve", "tangent", "area"], "set": { "area_to": 2 }, "hold": 1.0 }
+  ],
+  "points": [{ "id": "P", "at": [2, 4], "label": "P" }]
+}

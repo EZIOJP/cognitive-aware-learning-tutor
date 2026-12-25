@@ -1,6 +1,9 @@
 import { Suspense, lazy, useMemo, useRef, isValidElement, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { prepareNoteMarkdown, listFencedBlocks, normalizeFenceBody } from "../../features/study-notes";
 import { extractMarkdownCode } from "./noteBlockUtils";
 import { CodeBlock } from "./CodeBlock";
@@ -12,6 +15,9 @@ const MermaidBlockShell = lazy(() =>
 );
 const PythonCodeBlock = lazy(() =>
   import("./PythonCodeBlock").then((m) => ({ default: m.PythonCodeBlock })),
+);
+const FigureFenceHandler = lazy(() =>
+  import("../../figures/FenceHandler").then((m) => ({ default: m.FigureFenceHandler })),
 );
 
 export type MarkdownNoteSectionProps = {
@@ -258,6 +264,20 @@ export function MarkdownNote({ content, sectionEdit, previewMode = "full" }: Mar
       const handlers =
         blockIndex != null ? sectionHandlersFor(blockIndex, lang || "text", sectionEdit) : undefined;
 
+      if (lang === "figure") {
+        if (previewMode === "lite") {
+          return (
+            <pre className="lecture-lite-fence">
+              [Interactive figure — switch to full preview to render]
+            </pre>
+          );
+        }
+        return (
+          <Suspense fallback={<BlockFallback />}>
+            <FigureFenceHandler code={code} />
+          </Suspense>
+        );
+      }
       if (lang === "mermaid") {
         if (previewMode === "lite") {
           return (
@@ -285,6 +305,9 @@ export function MarkdownNote({ content, sectionEdit, previewMode = "full" }: Mar
         }
         return <CodeBlock code={code} language={lang} sectionHandlers={handlers} />;
       }
+      if (code.includes("\n")) {
+        return <CodeBlock code={code} language="text" sectionHandlers={handlers} />;
+      }
       return <code className="lecture-inline-code">{children}</code>;
     },
     pre({ children }: { children?: ReactNode }) {
@@ -293,7 +316,11 @@ export function MarkdownNote({ content, sectionEdit, previewMode = "full" }: Mar
   };
 
   const renderMarkdown = (chunk: string) => (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeKatex]}
+      components={markdownComponents}
+    >
       {chunk}
     </ReactMarkdown>
   );

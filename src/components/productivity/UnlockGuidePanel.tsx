@@ -109,6 +109,7 @@ export function UnlockGuidePanel({ onSaved }: Props) {
   const goalMin = gate?.daily_goal_minutes ?? 0;
   const doneMin = gate?.productive_minutes ?? 0;
   const goalMetToday = goalMin > 0 && doneMin >= goalMin;
+  const noTarget = gate?.daily_goal_minutes === 0;
   const rewardsAvailable = gate?.reward_day_status?.available ?? 0;
   const daysToNext = gate?.reward_day_status?.days_to_next_reward ?? 4;
   const qualifying = gate?.reward_day_status?.qualifying_days ?? 0;
@@ -143,19 +144,19 @@ export function UnlockGuidePanel({ onSaved }: Props) {
               <h3 className="text-[14px] font-semibold text-foreground">Goal met</h3>
             </div>
             <span className="rounded-full border border-teal-400/30 bg-teal-500/15 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-teal-100">
-              {goalMetToday || freeActive ? "Unlocked" : "Locked"}
+              {gate?.unlocked || goalMetToday || freeActive ? "Unlocked" : "Locked"}
             </span>
           </div>
           <p className="text-[28px] font-semibold tabular-nums leading-none text-foreground">
-            {formatHoursMinsPair(doneMin, goalMin || 240)}
+            {noTarget ? "No hours required" : formatHoursMinsPair(doneMin, goalMin || 240)}
           </p>
           <p className="text-[12px] leading-relaxed text-muted-foreground">
-            Condition: after Bible + Confirm, hit today’s daily goal (
-            <span className="text-foreground/90">{formatHoursMins(goalMin || 240)}</span>
-            ). Then SoftLand is free until midnight — no spend needed.
+            {noTarget
+              ? "SoftLand opens until midnight once Bible and Plan Confirm are complete."
+              : <>After Bible and Plan Confirm, reach {formatHoursMins(goalMin || 240)} of productive time to open SoftLand until midnight.</>}
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Still on: adult filter · Arm · app time budgets.
+            Adult-site rules and app time budgets stay active. Arm pauses during an earned free window.
           </p>
         </article>
 

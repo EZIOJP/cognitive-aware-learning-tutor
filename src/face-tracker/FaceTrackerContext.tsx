@@ -21,8 +21,10 @@ import { WaveDetector } from "./waveDetector";
 import { triggerWaveSnapshot } from "./waveSnapshot";
 import { clearBodyCareVision, publishBodyCareVision } from "../lib/bodyCareVisionBus";
 import { loadBodyCarePrefs } from "../lib/bodyCarePrefs";
+import { isFocusDesktopShell } from "../utils/focusDesktopShell";
 
 const POST_INTERVAL_MS = 1000;
+const focusShell = () => isFocusDesktopShell();
 
 type FaceTrackerContextValue = {
   tracking: boolean;
@@ -92,19 +94,21 @@ export function FaceTrackerProvider({
   const { reading, status, error } = useHumanTracker(active, videoRef);
 
   const stopTracking = useCallback(() => {
-    void postFaceStatus({
-      attention: 0,
-      attitude: "stopped",
-      blink_rate: 0,
-      face_detected: false,
-      details: {},
-      focus: {
-        not_focused: false,
-        head_turned_away: false,
-        long_eye_closure: false,
-        no_face: false,
-      },
-    });
+    if (!focusShell()) {
+      void postFaceStatus({
+        attention: 0,
+        attitude: "stopped",
+        blink_rate: 0,
+        face_detected: false,
+        details: {},
+        focus: {
+          not_focused: false,
+          head_turned_away: false,
+          long_eye_closure: false,
+          no_face: false,
+        },
+      });
+    }
     focusRef.current.reset();
     waveRef.current.reset();
     blinkRef.current.reset();
@@ -181,18 +185,20 @@ export function FaceTrackerProvider({
     const shouldLog =
       pomodoroMode === "focus" && pomodoroRunning && focusPayload.not_focused !== prevNotFocusedRef.current;
 
-    if (shouldLog && focusPayload.not_focused && focusPayload.active_event_type) {
-      void postFocusEventStart(focusPayload.active_event_type, pomodoroMode).then((id) => {
-        activeEventIdRef.current = id;
-      });
-    } else if (shouldLog && !focusPayload.not_focused && activeEventIdRef.current != null) {
-      void postFocusEventEnd(activeEventIdRef.current);
-      activeEventIdRef.current = null;
+    if (!focusShell()) {
+      if (shouldLog && focusPayload.not_focused && focusPayload.active_event_type) {
+        void postFocusEventStart(focusPayload.active_event_type, pomodoroMode).then((id) => {
+          activeEventIdRef.current = id;
+        });
+      } else if (shouldLog && !focusPayload.not_focused && activeEventIdRef.current != null) {
+        void postFocusEventEnd(activeEventIdRef.current);
+        activeEventIdRef.current = null;
+      }
     }
     prevNotFocusedRef.current = focusPayload.not_focused;
 
     const now = Date.now();
-    if (now - lastPostRef.current >= POST_INTERVAL_MS) {
+    if (!focusShell() && now - lastPostRef.current >= POST_INTERVAL_MS) {
       lastPostRef.current = now;
       void postFaceStatus({
         ...scored,

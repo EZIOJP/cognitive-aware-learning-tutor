@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "transform2d",
+  "caption": "A matrix stretches the grid. The unit square becomes a parallelogram.",
+  "view": { "x": [-3, 3], "y": [-3, 3] },
+  "base": ["grid"],
+  "matrix": [[2, 1], [0, 1]],
+  "steps": [
+    { "say": "Start with the ordinary grid and the unit square.", "show": ["grid", "shape"], "hold": 0.6 },
+    { "say": "Now apply the matrix gradually. The grid lines bend and stretch.", "set": { "morph": 1 }, "hold": 0.8 },
+    { "say": "The two basis vectors show where the x and y directions now point.", "show": ["grid", "shape", "basis"], "hold": 1.0 }
+  ]
+}

@@ -9,6 +9,8 @@ export type BodyCareSample = {
   present?: boolean;
   attention_pct?: number;
   gaze_strength?: number;
+  gaze_status?: string;
+  screen?: string;
   blink_rate?: number;
   blink_just_now?: boolean;
   yaw?: number;
@@ -48,6 +50,7 @@ export type BodyCareDay = {
 export type BodyCareControl = {
   port?: number;
   started?: boolean;
+  camera_state?: "starting" | "live" | "unavailable";
   calibrating?: string | null;
   remain_sec?: number;
   last_ok?: string | null;
@@ -66,6 +69,8 @@ export type BodyCareMirror = {
   sample?: BodyCareSample;
   day?: BodyCareDay;
   calibration?: {
+    layout?: number[][];
+    profiles?: string[];
     samples?: number;
     ready?: boolean;
     yaw0?: number;
@@ -79,7 +84,7 @@ export type BodyCareMirror = {
   control?: BodyCareControl;
 };
 
-export type BodyCareCalibrateMode = "neutral" | "sit" | "stand";
+export type BodyCareCalibrateMode = "neutral" | "sit" | "stand" | `screen${number}`;
 
 const DEFAULT_CONTROL_PORT = 8766;
 
@@ -98,8 +103,52 @@ async function fetchJson<T>(file: string): Promise<T | null> {
   }
 }
 
-export async function fetchBodyCareMirror(): Promise<BodyCareMirror | null> {
-  return fetchJson<BodyCareMirror>("body_care.json");
+let mirrorRequest: Promise<BodyCareMirror | null> | undefined;
+let mirrorSample: BodyCareMirror | null = null;
+let mirrorFetchedAt = 0;
+
+export function fetchBodyCareMirror(): Promise<BodyCareMirror | null> {
+  if (mirrorRequest) return mirrorRequest;
+  if (Date.now() - mirrorFetchedAt < 700) return Promise.resolve(mirrorSample);
+  mirrorRequest = fetchJson<BodyCareMirror>("body_care.json").then((sample) => {
+    mirrorSample = sample;
+    mirrorFetchedAt = Date.now();
+    return sample;
+  }).finally(() => { mirrorRequest = undefined; });
+  return mirrorRequest;
+}
+
+export function setBodyCareCamera(action: "start" | "stop"): Promise<{ ok: boolean; error?: string }> {
+  type Result = { ok: boolean; error?: string; type?: string };
+  const bridge = (window as Window & {
+    chrome?: { webview?: {
+      postMessage: (msg: unknown) => void;
+      addEventListener: (event: string, fn: (e: MessageEvent<Result>) => void) => void;
+      removeEventListener: (event: string, fn: (e: MessageEvent<Result>) => void) => void;
+    } };
+  }).chrome?.webview;
+  if (!bridge) return Promise.resolve({ ok: false, error: "Open CALT Focus desktop to control the camera." });
+  return new Promise((resolve) => {
+    const finish = (result: Result) => {
+      window.clearTimeout(timeout);
+      bridge.removeEventListener("message", receive);
+      if (action === "stop" && result.ok) {
+        mirrorSample = null;
+        mirrorFetchedAt = Date.now();
+      }
+      resolve(result);
+    };
+    const receive = (e: MessageEvent<Result>) => {
+      if (e.data?.type === "bodycare_camera_result") finish(e.data);
+    };
+    const timeout = window.setTimeout(() => finish({ ok: false, error: "Camera control did not respond." }), 4000);
+    bridge.addEventListener("message", receive);
+    try {
+      bridge.postMessage({ type: "bodycare_camera", action });
+    } catch {
+      finish({ ok: false, error: "Camera control is unavailable." });
+    }
+  });
 }
 
 export async function fetchBodyCareDay(day?: string): Promise<BodyCareDay | null> {
@@ -115,7 +164,7 @@ export async function fetchBodyCareDay(day?: string): Promise<BodyCareDay | null
 
 /** Fresh if updated within the last 15s. */
 export function bodyCareMirrorIsLive(m: BodyCareMirror | null | undefined): boolean {
-  if (!m?.updated_at) return false;
+  if (!m?.updated_at || !m.sample || m.control?.camera_state === "unavailable") return false;
   const t = Date.parse(m.updated_at);
   if (!Number.isFinite(t)) return false;
   return Date.now() - t < 15_000;

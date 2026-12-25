@@ -6,6 +6,7 @@
  */
 
 import { focusLlmHttp } from "./focusLlmNativeHttp";
+import { FOCUS_LOCAL_LLM_HARD_OFF } from "./focusLocalLlmOff";
 
 const LS_KEY = "calt:focus-llm-host:v1";
 export const FOCUS_LLM_PREFS_EVENT = "calt:focus-llm-host-updated";
@@ -36,7 +37,7 @@ export const QWEN_DEFAULT_BASE = "http://127.0.0.1:11434/v1";
 export const OPENROUTER_DEFAULT_MODEL = "qwen/qwen-2.5-72b-instruct";
 
 export const DEFAULT_FOCUS_LLM: FocusLlmHostPrefs = {
-  enabled: true,
+  enabled: false,
   preset: "openjarvis",
   baseUrl: OPENJARVIS_DEFAULT_BASE,
   apiKey: "",
@@ -89,37 +90,25 @@ function migrateDefaultQwenToOpenJarvis(prefs: FocusLlmHostPrefs): FocusLlmHostP
   };
 }
 
-const REENABLE_OJ_KEY = "calt:focus-llm-host:reenable-oj-v1";
+const ALL_AI_OFF_KEY = "calt:focus-llm-host:all-ai-off-v1";
 
 /**
- * One-time: turn the brain back on and point at OpenJarvis.
- * Accidental AI-off left Jarvis / Suggest dead while OpenJarvis looked unused.
+ * One-time: turn all local LLM hosts off by default to save RAM/VRAM
+ * (Plan-phase Gemini stays separate; user can still re-enable in Settings).
  */
 function migrateReenableOpenJarvisBrain(prefs: FocusLlmHostPrefs): FocusLlmHostPrefs {
   try {
-    if (localStorage.getItem(REENABLE_OJ_KEY) === "1") return prefs;
+    if (localStorage.getItem(ALL_AI_OFF_KEY) === "1") return prefs;
   } catch {
     return prefs;
   }
   const next: FocusLlmHostPrefs = {
     ...prefs,
-    enabled: true,
-    preset: prefs.preset === "openrouter" || prefs.preset === "custom" ? prefs.preset : "openjarvis",
-    baseUrl:
-      prefs.preset === "openrouter" || prefs.preset === "custom"
-        ? prefs.baseUrl || OPENJARVIS_DEFAULT_BASE
-        : OPENJARVIS_DEFAULT_BASE,
-    model:
-      prefs.preset === "openrouter" || prefs.preset === "custom"
-        ? prefs.model || OPENJARVIS_DEFAULT_MODEL
-        : prefs.model?.trim() || OPENJARVIS_DEFAULT_MODEL,
+    enabled: false,
   };
-  if (next.preset === "openjarvis") {
-    next.baseUrl = OPENJARVIS_DEFAULT_BASE;
-    if (!next.model.trim()) next.model = OPENJARVIS_DEFAULT_MODEL;
-  }
   try {
-    localStorage.setItem(REENABLE_OJ_KEY, "1");
+    localStorage.setItem(ALL_AI_OFF_KEY, "1");
+    localStorage.setItem(LS_KEY, JSON.stringify(next));
   } catch {
     /* ignore */
   }
@@ -127,6 +116,8 @@ function migrateReenableOpenJarvisBrain(prefs: FocusLlmHostPrefs): FocusLlmHostP
 }
 
 export function loadFocusLlmHostPrefs(): FocusLlmHostPrefs {
+  // Local LLM hard-off: always reported disabled, whatever is stored.
+  if (FOCUS_LOCAL_LLM_HARD_OFF) return { ...DEFAULT_FOCUS_LLM, enabled: false };
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) return { ...DEFAULT_FOCUS_LLM };
@@ -167,7 +158,13 @@ export function loadFocusLlmHostPrefs(): FocusLlmHostPrefs {
 }
 
 export function saveFocusLlmHostPrefs(prefs: FocusLlmHostPrefs): FocusLlmHostPrefs {
-  const next = { ...prefs, baseUrl: prefs.baseUrl.trim(), model: prefs.model.trim() };
+  const next = {
+    ...prefs,
+    // Local LLM hard-off: refuse to enable, keep the stored value off.
+    enabled: FOCUS_LOCAL_LLM_HARD_OFF ? false : prefs.enabled,
+    baseUrl: prefs.baseUrl.trim(),
+    model: prefs.model.trim(),
+  };
   try {
     localStorage.setItem(LS_KEY, JSON.stringify(next));
     window.dispatchEvent(new CustomEvent(FOCUS_LLM_PREFS_EVENT, { detail: next }));

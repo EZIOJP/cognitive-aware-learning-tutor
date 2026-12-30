@@ -504,6 +504,146 @@ export async function putTagImportance(
   });
 }
 
+export type StudyHubTopic = {
+  tag: string;
+  title?: string;
+  card_id?: string;
+  note_path?: string;
+  char_count?: number;
+  last_read_at?: string | null;
+  read_count?: number;
+};
+
+export type StudyHubLecture = {
+  id: string;
+  kind: string;
+  number: number;
+  label: string;
+  title?: string;
+  note_path?: string;
+  topic_count?: number;
+  last_read_at?: string | null;
+  read_count?: number;
+  topics: StudyHubTopic[];
+};
+
+export type StudyHubQuestion = {
+  id: string;
+  kind: string;
+  prompt: string;
+  mastery: number | null;
+  due: boolean;
+  due_date?: string | null;
+  times_asked?: number;
+  times_correct?: number;
+  lapses?: number;
+  last_reviewed_at?: string | null;
+  last_attempted_at?: string | null;
+  last_correct?: boolean | null;
+  last_read_at?: string | null;
+  read_count?: number;
+};
+
+export type StudyHubDueItem = {
+  id: string;
+  review_card_id: number;
+  kind: string;
+  front: string;
+  back: string;
+  options?: string[];
+  answer_index?: number;
+  hint?: string;
+  topic?: string | null;
+  mastery: number;
+};
+
+export async function fetchStudyHubLectures() {
+  return quizRequest<{ lectures: StudyHubLecture[]; count: number }>("/study-hub/lectures");
+}
+
+export async function fetchStudyHubTopic(tag: string) {
+  return quizRequest<{
+    tag: string;
+    card: StudyLoopReadCard | null;
+    cards: StudyLoopReadCard[];
+    questions: StudyHubQuestion[];
+    question_count: number;
+    can_quiz: boolean;
+    quiz_reason: string;
+  }>(`/study-hub/topic?tag=${encodeURIComponent(tag)}`);
+}
+
+export type StudyHubSummary = {
+  due_now: number;
+  due_cards?: number;
+  due_questions?: number;
+  total_cards: number;
+  mastered: number;
+  topic_cards: number;
+  cards_read?: number;
+  cards_read_pct?: number;
+  notes: number;
+  lectures: number;
+  questions: number;
+  questions_read?: number;
+  questions_read_pct?: number;
+  questions_mastery_avg?: number | null;
+  low_mastery_questions?: number;
+  question_categories?: Array<{ kind: string; count: number }>;
+  database: {
+    review_cards: number;
+    topic_cards: number;
+    notes: number;
+    questions: number;
+    notes_rag: number;
+    generated_srs_cards: number;
+    review_store: string;
+    notes_store: string;
+    questions_store: string;
+    rag_store: string;
+  };
+};
+
+export async function fetchStudyHubSummary() {
+  return quizRequest<StudyHubSummary>("/study-hub/summary");
+}
+
+export async function markStudyHubRead(itemKind: "card" | "question", itemId: string) {
+  return quizRequest<{ item_kind: string; item_id: string; last_read_at: string; read_count: number }>(
+    "/study-hub/read",
+    { method: "POST", body: JSON.stringify({ item_kind: itemKind, item_id: itemId }) },
+  );
+}
+
+export async function fetchStudyHubQuestions(opts?: { tag?: string; q?: string; limit?: number; low?: boolean; due?: boolean }) {
+  const qs = new URLSearchParams();
+  if (opts?.tag) qs.set("tag", opts.tag);
+  if (opts?.q) qs.set("q", opts.q);
+  if (opts?.low) qs.set("low", "true");
+  if (opts?.due) qs.set("due", "true");
+  qs.set("limit", String(opts?.limit ?? 40));
+  return quizRequest<{ tag: string; questions: StudyHubQuestion[]; question_count: number }>(
+    `/study-hub/questions?${qs.toString()}`,
+  );
+}
+
+export async function fetchStudyHubDue(limit = 12) {
+  return quizRequest<{ items: StudyHubDueItem[]; count: number; shown?: number }>(`/study-hub/due?limit=${limit}`);
+}
+
+export async function reviewStudyHubCard(reviewCardId: number, correct: boolean) {
+  return quizRequest<{ ok: boolean; review_card_id: number; mastery: number; due: boolean }>("/study-hub/review", {
+    method: "POST",
+    body: JSON.stringify({ review_card_id: reviewCardId, correct }),
+  });
+}
+
+export async function exportStudyHubLecture(notePath: string) {
+  return quizRequest<{ note_path: string; markdown: string; source: string; topics: number }>(
+    `/study-hub/export?note_path=${encodeURIComponent(notePath)}`,
+  );
+}
+
 export async function fetchLowMasteryTags(): Promise<{ tags: LowMasteryTag[] }> {
   return quizRequest("/importance/low-mastery", { signal: AbortSignal.timeout(12_000) });
 }

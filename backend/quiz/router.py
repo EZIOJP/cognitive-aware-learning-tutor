@@ -786,6 +786,142 @@ def put_importance_tag(
     return row
 
 
+@router.get("/study-hub/summary")
+def get_study_hub_summary(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    return study_hub.hub_summary(db, user_id=user.id)
+
+
+@router.get("/study-hub/questions")
+def get_study_hub_questions(
+    tag: str = "",
+    q: str = "",
+    limit: int = 40,
+    low: bool = False,
+    due: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    return study_hub.topic_questions(
+        db,
+        user_id=user.id,
+        tag=tag or None,
+        query=q,
+        limit=limit,
+        low=low,
+        due_only=due,
+    )
+
+
+class StudyHubReadBody(BaseModel):
+    item_kind: str
+    item_id: str
+
+
+@router.post("/study-hub/read")
+def post_study_hub_read(
+    body: StudyHubReadBody,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    try:
+        return study_hub.mark_read(db, user_id=user.id, item_kind=body.item_kind, item_id=body.item_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/study-hub/lectures")
+def get_study_hub_lectures(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    lectures = study_hub.annotate_lectures(db, user_id=user.id, lectures=study_hub.list_lectures())
+    return {"lectures": lectures, "count": len(lectures)}
+
+
+@router.get("/study-hub/topic")
+def get_study_hub_topic(
+    tag: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    if not (tag or "").strip():
+        raise HTTPException(status_code=400, detail="tag is required")
+    return study_hub.topic_bundle(db, user_id=user.id, tag=tag)
+
+
+@router.get("/study-hub/due")
+def get_study_hub_due(
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    items = study_hub.due_review_items(db, user_id=user.id, limit=min(max(limit, 1), 80))
+    summary = study_hub.hub_summary(db, user_id=user.id)
+    return {"items": items, "count": summary["due_now"], "shown": len(items), "cards": items}
+
+
+class StudyHubReviewBody(BaseModel):
+    review_card_id: int
+    correct: bool
+
+
+@router.post("/study-hub/review")
+def post_study_hub_review(
+    body: StudyHubReviewBody,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    try:
+        return study_hub.review_due_card(
+            db, user_id=user.id, review_card_id=body.review_card_id, correct=body.correct
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Review card not found") from exc
+
+
+@router.post("/study-hub/fold-srs")
+def post_study_hub_fold_srs(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    return study_hub.fold_srs_cards(db, user_id=user.id)
+
+
+@router.get("/study-hub/export")
+def get_study_hub_export(
+    note_path: str,
+    user: User = Depends(get_current_user),
+):
+    from backend.quiz import study_hub
+
+    _ = user
+    try:
+        return study_hub.export_lecture_markdown(note_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Lecture not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/start")
 def start_quiz(
     body: QuizStartBody,

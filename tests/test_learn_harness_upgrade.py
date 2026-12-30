@@ -31,6 +31,40 @@ def test_note_extraction_skips_code_fences():
     assert not any("Fake" in s or "Not a heading" in s for s in stmts)
 
 
+def test_latex_check_and_problem_blocks_survive_raw_backslashes():
+    sess = {"id": "lh_latex", "topic": "Bayes", "phase": "probe", "turns": []}
+    raw = (
+        "Take a look at this quick check:\n"
+        '<<<CHECK {"mode":"recall","concept":"union","question":"What does $P(A \\cup B)$ mean?",'
+        '"reference_answer":"$P(A \\cup B)=P(A)+P(B)-P(A \\cap B)$","why":"union"}>>>'
+    )
+    clean, actions, _ = apply_structured_blocks(sess, raw)
+    assert clean == "Take a look at this quick check:"
+    assert sess["active_check"]["question"] == "What does $P(A \\cup B)$ mean?"
+    assert "\\cup" in sess["active_check"]["reference_answer"]
+    assert any(a["type"] == "check" for a in actions)
+
+    problem = (
+        "Here is your first problem:\n"
+        '<<<PROBLEM {"prompt":"A test has sensitivity $\\frac{P(A \\cap B)}{P(B)}$. Find $P(B|A)$.",'
+        '"expected_answer":"Bayes","solution_steps":"Use $\\frac{P(A|B)P(B)}{P(A)}$",'
+        '"topic":"Bayes","hint":"Condition on the evidence","use_canvas":false}>>>'
+    )
+    apply_structured_blocks(sess, problem)
+    assert sess["active_problem"]["prompt"].startswith("A test has sensitivity")
+    assert "\\frac" in sess["active_problem"]["prompt"]
+    assert sess["active_check"] is None
+
+
+def test_unreadable_block_stays_visible_instead_of_vanishing():
+    sess = {"id": "lh_keep", "topic": "Bayes", "phase": "practice", "turns": []}
+    raw = 'Here is your first problem:\n<<<PROBLEM {"prompt": "unterminated}>>>'
+    clean, actions, _ = apply_structured_blocks(sess, raw)
+    assert "unterminated" in clean
+    assert actions == []
+    assert sess.get("active_problem") is None
+
+
 def test_check_and_committed_problem_blocks():
     sess = {
         "id": "lh_test",

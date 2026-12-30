@@ -52,7 +52,7 @@ function isPythonLang(lang: string | undefined): boolean {
   return l === "python" || l === "py";
 }
 
-const TOPIC_ID_RE = /^L\d+-T\d+$/i;
+const TOPIC_ID_RE = /^(?:MT|M|L)\d+-(?:T|C)\d+$/i;
 const DASH_SEP_RE = /\s*[—–-]\s*/g;
 
 function flattenText(node: ReactNode): string {
@@ -107,12 +107,12 @@ function TopicHeading({ children, topicId }: { children?: ReactNode; topicId?: s
 
   if (!resolvedId) {
     const text = flattenText(children).trim();
-    const m = text.match(/^`?(L\d+-T\d+)`?\s*[—–-]\s*(.+)$/i);
+    const m = text.match(/^`?((?:MT|M|L)\d+-(?:T|C)\d+)`?(?:\s*[—–:-]\s*|\s+)(.+)$/i);
     if (m) {
       resolvedId = m[1].toUpperCase();
       const title = normalizeDashes(m[2]);
       return (
-        <div className="lecture-topic-heading-wrap">
+        <div className="lecture-topic-heading-wrap" id={`note-topic-${resolvedId}`}>
           <h2 className="lecture-topic-heading">
             <span className="topic-id-badge">{resolvedId}</span>
             <span className="lecture-topic-title">{title}</span>
@@ -124,7 +124,7 @@ function TopicHeading({ children, topicId }: { children?: ReactNode; topicId?: s
   }
 
   return (
-    <div className="lecture-topic-heading-wrap">
+    <div className="lecture-topic-heading-wrap" id={`note-topic-${resolvedId}`}>
       <h2 className="lecture-topic-heading">
         <span className="topic-id-badge">{resolvedId}</span>
         <span className="lecture-topic-title">{cleanTopicTitleChildren(titleNodes)}</span>
@@ -133,7 +133,7 @@ function TopicHeading({ children, topicId }: { children?: ReactNode; topicId?: s
   );
 }
 
-const TOPIC_H2_LINE_RE = /^## `?(L\d+-T\d+)`?\s*[—–-]\s*.+$/i;
+const TOPIC_H2_LINE_RE = /^## `?(?:MT|M|L)\d+-(?:T|C)\d+`?(?:\s*[—–:-]\s*|\s+).+$/i;
 
 function splitNoteIntoSections(markdown: string): { lead: string; topics: string[] } {
   const lines = markdown.split("\n");

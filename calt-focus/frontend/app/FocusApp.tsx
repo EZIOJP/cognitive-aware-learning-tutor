@@ -52,8 +52,8 @@ const KnowledgeGraphPage = lazy(() =>
 const TranscriptStudioPage = lazy(() =>
   import("@/pages/TranscriptStudioPage").then((m) => ({ default: m.TranscriptStudioPage })),
 );
-const FocusCardsPage = lazy(() =>
-  import("@/pages/FocusCardsPage").then((m) => ({ default: m.FocusCardsPage })),
+const FocusStudyPage = lazy(() =>
+  import("@/pages/FocusStudyPage").then((m) => ({ default: m.FocusStudyPage })),
 );
 
 function RouteLoading() {
@@ -108,7 +108,8 @@ function FocusRoutes() {
         <Route path="productivity/focus" element={<FocusPage />} />
         <Route path="journal" element={<JournalPage />} />
         <Route path="notes" element={<FocusUnifiedNotesPage />} />
-        <Route path="cards" element={<FocusCardsPage />} />
+        <Route path="study" element={<FocusStudyPage />} />
+        <Route path="cards" element={<Navigate to="/study?view=review" replace />} />
         <Route path="studio" element={<TranscriptStudioPage />} />
         <Route path="spend" element={<FocusSpendPage />} />
         <Route path="bible" element={<BibleReaderPage />} />

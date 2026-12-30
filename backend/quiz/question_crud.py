@@ -33,7 +33,7 @@ def safe_topic_id(topic_id: str) -> str:
 
 
 def _catalog():
-    return load_catalog(root=QUESTIONS_DIR, refresh=True)
+    return load_catalog(root=QUESTIONS_DIR, refresh=False)
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> ContentFile:

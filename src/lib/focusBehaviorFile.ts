@@ -97,6 +97,7 @@ export function focusShellAction(
     | "run_stack"
     | "ensure_enforcer"
     | "start_api"
+    | "start_learning"
     | "start_frontend"
     | "start_web_stack",
 ): boolean {

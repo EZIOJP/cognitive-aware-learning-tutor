@@ -26,6 +26,8 @@ export const PAGE_TITLES: Record<string, string> = {
   "/study-room": "Study Room",
   "/journal": "Journal",
   "/notes": "Notes",
+  "/study": "Learning",
+  "/cards": "Learning",
   "/spend": "Spend",
   "/productivity": "Home",
   "/productivity/focus": "Settings",

@@ -253,9 +253,9 @@ def recycle_insert_index(current_index: int, n_items: int, rng: Any | None = Non
 
     rng = rng or _random
     remaining = n_items - current_index - 1
-    if remaining < 3:
+    if remaining < 4:
         return n_items
-    skip = rng.randint(3, min(7, remaining))
+    skip = rng.randint(4, min(5, remaining))
     return current_index + 1 + skip
 
 
@@ -287,7 +287,7 @@ def apply_learning_grade(
     now = datetime.now(UTC)
     state.due_date = now + timedelta(days=state.interval_days)
     if not correct and int(state.mastery) < bar:
-        state.owes_corrects = 2
+        state.owes_corrects = 1
     return state
 
 

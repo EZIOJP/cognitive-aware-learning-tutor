@@ -83,7 +83,7 @@ def apply_recycle_answer(state: SrsState, *, correct: bool) -> SrsState:
         state.mastery = min(10, state.mastery + 1)
         state.owes_corrects = max(0, int(state.owes_corrects or 0) - 1)
     else:
-        state.owes_corrects = 2
+        state.owes_corrects = 1
     return state
 
 

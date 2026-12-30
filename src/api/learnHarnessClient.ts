@@ -211,13 +211,21 @@ export interface CanvasVerifyResult {
 }
 
 async function reqJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(learningApiUrl(path), {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(learningApiUrl(path), {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    throw new Error(
+      `Learning Service isn't reachable at ${LEARNING_API_BASE}. Start it with scripts\\run\\start_learning_service.bat, then Retry.`,
+    );
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
     throw new Error(text || `HTTP ${res.status}`);

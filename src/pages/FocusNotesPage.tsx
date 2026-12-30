@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { MarkdownNote } from "../components/study/MarkdownNote";
+import { NoteDocumentView } from "../features/note-renderer";
 import { TranscriptStudioPanel } from "../components/notes/TranscriptStudioPanel";
 import { resolveApiUrl } from "../utils/resolveBackendUrl";
 
@@ -581,8 +582,8 @@ export function FocusNotesPage({
                   </div>
                 </div>
               ) : isMarkdown ? (
-                <article className="mx-auto max-w-3xl px-6 py-6">
-                  <MarkdownNote content={loaded?.text || ""} />
+                <article className="study-library-page study-library-viewer-body">
+                  <NoteDocumentView content={loaded?.text || ""} />
                 </article>
               ) : (
                 <pre className="whitespace-pre-wrap break-words p-6 font-mono text-xs leading-6 text-foreground">

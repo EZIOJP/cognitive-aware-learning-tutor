@@ -150,6 +150,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    include: ["dayjs", "@braintree/sanitize-url"],
     exclude: ["pyodide", "mermaid", "katex", "cytoscape", "react-super-mermaid"],
     holdUntilCrawlEnd: false,
   },

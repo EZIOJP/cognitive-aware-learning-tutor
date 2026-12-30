@@ -102,6 +102,27 @@ const PHASES: Array<{ id: "probe" | "teach" | "practice"; label: string; desc: s
   { id: "practice", label: "3. Practice", desc: "Adaptive problems + Math Canvas" },
 ];
 
+/** Hide <<<CHECK/PROBLEM>>> protocol so streamed answers and broken cards don't leak or vanish. */
+function visibleHarnessText(raw: string): string {
+  return raw.replace(/<<<(?:ACTION|TOOL|PROBLEM|CHECK)\b[\s\S]*?(?:>>>|$)/gi, "").trim();
+}
+
+function extractHarnessQuestion(raw: string): string | null {
+  const match = raw.match(
+    /<<<(?:CHECK|PROBLEM)\b[\s\S]*?"(?:question|prompt)"\s*:\s*"((?:\\.|[^"\\])*)"/i,
+  );
+  if (!match) return null;
+  try {
+    return JSON.parse(`"${match[1]}"`) as string;
+  } catch {
+    return match[1].replace(/\\n/g, "\n").replace(/\\"/g, '"');
+  }
+}
+
+function questionLikelyDropped(content: string): boolean {
+  return /(quick check|check card|first problem|practice problem)\b/i.test(content);
+}
+
 export function LearnHarnessPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [providers, setProviders] = useState<LearnProvider[]>([]);
@@ -114,7 +135,7 @@ export function LearnHarnessPage() {
 
   // New session form
   const [creating, setCreating] = useState(false);
-  const [newTopic, setNewTopic] = useState("");
+  const [newTopic, setNewTopic] = useState(() => searchParams.get("tag") || "");
   const [newNotePath, setNewNotePath] = useState("");
   const [availableNotes, setAvailableNotes] = useState<string[]>([]);
   const [noteFolders, setNoteFolders] = useState<Array<{ path: string; name: string; depth: number; notes: number }>>([]);
@@ -176,6 +197,11 @@ export function LearnHarnessPage() {
       dictationRef.current?.stop();
     };
   }, []);
+
+  useEffect(() => {
+    const tag = searchParams.get("tag");
+    if (tag) setNewTopic((prev) => prev || tag);
+  }, [searchParams]);
 
   useEffect(() => {
     if (!voiceSpeakEnabled) speechQueueRef.current?.stop();
@@ -303,7 +329,12 @@ export function LearnHarnessPage() {
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [session?.turns.length, streamDraft]);
+  }, [
+    session?.turns.length,
+    streamDraft,
+    session?.active_check?.id,
+    session?.active_problem?.prompt,
+  ]);
 
   const startNewSession = async (
     topicText: string,
@@ -1093,7 +1124,21 @@ export function LearnHarnessPage() {
                     <span className="font-semibold">Think out loud:</span> {t.think_out_loud}
                   </div>
                 )}
-                <MarkdownNote content={t.content} />
+                <MarkdownNote content={visibleHarnessText(t.content) || t.content} />
+                {(() => {
+                  const rescued = extractHarnessQuestion(t.content);
+                  if (!rescued) return null;
+                  if (session?.active_check?.question === rescued) return null;
+                  if (session?.active_problem?.prompt === rescued) return null;
+                  return (
+                    <div className="mt-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-2 text-sm">
+                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                        Question
+                      </div>
+                      <MarkdownNote content={rescued} />
+                    </div>
+                  );
+                })()}
                 {t.tool_results && t.tool_results.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {t.tool_results.map((tr, i) => (
@@ -1116,7 +1161,7 @@ export function LearnHarnessPage() {
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase text-primary">
                   <Loader2 className="h-3 w-3 animate-spin" /> Agent thinking…
                 </div>
-                <MarkdownNote content={streamDraft || "…"} />
+                <MarkdownNote content={visibleHarnessText(streamDraft) || "…"} />
               </div>
             )}
 
@@ -1317,6 +1362,38 @@ export function LearnHarnessPage() {
                 )}
               </div>
             )}
+
+            {session &&
+              !streaming &&
+              !session.active_check &&
+              !session.active_problem &&
+              (() => {
+                const last = [...session.turns].reverse().find((t) => t.role !== "user");
+                return Boolean(last && questionLikelyDropped(last.content));
+              })() && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+                  <div className="font-semibold text-amber-50">The question card did not appear.</div>
+                  <p className="mt-1 text-amber-100/80">
+                    The tutor referred to a check or problem, but the question itself never showed up.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void sendTurnForSession(
+                        session,
+                        "Please show the full question again. The previous question card did not appear.",
+                        "",
+                        confidence,
+                        null,
+                        false,
+                      )
+                    }
+                    className="mt-2 rounded-lg bg-amber-500/90 px-3 py-1.5 text-[11px] font-medium text-black hover:bg-amber-400"
+                  >
+                    Show the question again
+                  </button>
+                </div>
+              )}
 
             {session && showCanvas && (
               <div className="rounded-xl border border-border bg-background p-3">

@@ -208,6 +208,35 @@ function planGoalBlocks(blocks: PlannerBlock[]): PlannerBlock[] {
     .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
 }
 
+function dayAgendaBlocks(blocks: PlannerBlock[]): PlannerBlock[] {
+  return blocks
+    .filter((b) => b.status !== "cancelled" && b.status !== "rolled")
+    .slice()
+    .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+}
+
+function blockKind(block: PlannerBlock): "Focus" | "Free" | "Sleep" | "Custom" {
+  const c = (block.category || "").trim().toLowerCase();
+  const t = (block.title || "").trim().toLowerCase();
+  if (c === "sleep" || t.includes("sleep")) return "Sleep";
+  if (isStudyFocusCategory(c) || c === "spiritual" || c === "reading" || c === "lecture" || c === "review")
+    return "Focus";
+  if (
+    c === "break" ||
+    c === "free" ||
+    c === "leisure" ||
+    c === "rest" ||
+    c === "food" ||
+    c === "meal" ||
+    t.includes("break") ||
+    t.includes("lunch") ||
+    t.includes("breakfast") ||
+    t.includes("dinner")
+  )
+    return "Free";
+  return "Custom";
+}
+
 function pickRibbonSlots(
   blocks: PlannerBlock[],
   _activeId: string | number | null | undefined,
@@ -501,10 +530,16 @@ export default function HomeModeBoard({
     if (!focus) return;
     setLoading(true);
     try {
-      const blocks = await fetchPlannerBlocks(startOfDay(day), endOfDay(day)).catch(
+      const dayStart = startOfDay(day).getTime();
+      const dayEnd = endOfDay(day).getTime();
+      const blocks = await fetchPlannerBlocks(new Date(dayStart - 12 * 60 * 60 * 1000), endOfDay(day)).catch(
         () => [] as PlannerBlock[],
       );
-      const list = Array.isArray(blocks) ? blocks : [];
+      const list = (Array.isArray(blocks) ? blocks : []).filter((b) => {
+        const start = Date.parse(String(b.start_at || ""));
+        const end = Date.parse(String(b.end_at || ""));
+        return Number.isFinite(start) && Number.isFinite(end) && start < dayEnd && end > dayStart;
+      });
       setDayBlocks(list);
       setActive(pickActiveBlock(list, new Date()));
     } finally {
@@ -670,9 +705,11 @@ export default function HomeModeBoard({
 
   const openExtras = extraGoals.filter((g) => g.title.trim());
   const planGoals = planGoalBlocks(dayBlocks);
-  const cardTotal = planGoals.length + checklist.length + openExtras.length;
+  const agenda = dayAgendaBlocks(dayBlocks);
+  const planFocusMin = planGoals.reduce((sum, b) => sum + blockPlannedMinutes(b), 0);
+  const cardTotal = agenda.length + checklist.length + openExtras.length;
   const cardDone =
-    planGoals.filter((b) => b.status === "done").length +
+    agenda.filter((b) => b.status === "done").length +
     checklist.filter((t) => t.done).length +
     openExtras.filter((g) => g.done).length;
   const cardPct = cardTotal ? Math.round((cardDone / cardTotal) * 100) : 0;
@@ -682,8 +719,9 @@ export default function HomeModeBoard({
   const dailyFocusMin = Number.isFinite(softlandGoalMin)
     ? Math.max(0, softlandGoalMin)
     : status.dayRollup?.daily_focus_minutes ?? 0;
+  const shownGoalMin = dailyFocusMin > 0 ? dailyFocusMin : planFocusMin;
   const trackedForGoal = status.dayRollup?.productive_minutes ?? loop?.tracked_productive_minutes ?? 0;
-  const targetReached = dailyFocusMin > 0 && trackedForGoal >= dailyFocusMin;
+  const targetReached = shownGoalMin > 0 && trackedForGoal >= shownGoalMin;
 
   return (
     <div className="space-y-5">
@@ -717,21 +755,31 @@ export default function HomeModeBoard({
               {modeDetail}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              {loop?.plan_confirmed ? "Plan locked" : "Plan open"} · {formatHoursMins(planGoals.reduce((sum, b) => sum + blockPlannedMinutes(b), 0))} scheduled
+              {loop?.plan_confirmed ? "Plan locked" : "Plan open"} · {formatHoursMins(planFocusMin)} focus · {agenda.length} blocks
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-sm tabular-nums">
-              <span>Daily goal · {dailyFocusMin ? formatHoursMins(dailyFocusMin) : "Off (0 min)"}</span>
+              <span>
+                Daily goal · {shownGoalMin ? formatHoursMins(shownGoalMin) : "Off"}
+                {planFocusMin > 0 && dailyFocusMin === planFocusMin ? " from focus blocks" : ""}
+              </span>
               <span className="text-muted-foreground">{trackedForGoal} min focused</span>
-              {dailyFocusMin > 0 && <span className="text-teal-300">{targetReached ? "Reached" : formatHoursMins(dailyFocusMin - trackedForGoal) + " left"}</span>}
+              {shownGoalMin > 0 && <span className="text-teal-300">{targetReached ? "Reached" : formatHoursMins(shownGoalMin - trackedForGoal) + " left"}</span>}
               {goalInput === null && <button type="button" className="rounded-md border border-teal-400/30 px-2 py-1 text-xs text-teal-200 hover:bg-teal-400/10"
-                onClick={() => { setGoalError(""); setGoalInput(String(dailyFocusMin / 60)); }}>Edit goal</button>}
+                onClick={() => { setGoalError(""); setGoalInput(String((shownGoalMin || 0) / 60)); }}>Edit goal</button>}
             </div>
+            {dailyFocusMin <= 0 && planFocusMin > 0 ? (
+              <p className="mt-1 text-[11px] text-amber-100/90">
+                Saved target is still 0. Today’s study blocks are {formatHoursMins(planFocusMin)}. Reload CALT Focus to copy that onto the target.
+              </p>
+            ) : null}
             {goalInput !== null && <form className="mt-2 flex flex-wrap items-center gap-2 text-sm" onSubmit={async e => {
               e.preventDefault();
               const hours = Number(goalInput);
               if (goalSaving || !goalInput.trim() || !Number.isFinite(hours)) return;
-              if (hours < 0 || hours > 16 || (hours > 0 && hours < 0.25)) {
-                setGoalError("Choose 0 to turn the goal off, or 0.25 to 16 hours.");
+              if (hours < 0 || hours > 16 || hours < 0.25 || (planFocusMin > 0 && hours === 0)) {
+                setGoalError(planFocusMin > 0
+                  ? "Today’s focus blocks set the target. Choose 0.25 to 16 hours."
+                  : "Choose 0.25 to 16 hours.");
                 return;
               }
               setGoalSaving(true);
@@ -747,7 +795,7 @@ export default function HomeModeBoard({
                 disabled={goalSaving} onChange={e => setGoalInput(e.target.value)} /></label>
               <button className="rounded bg-teal-300 px-3 py-1 text-black" disabled={goalSaving}>{goalSaving ? "Saving…" : "Save"}</button>
               <button type="button" disabled={goalSaving} onClick={() => {setGoalInput(null);setGoalError("");}}>Cancel</button>
-              <span className="text-xs text-muted-foreground">Zero unlocks today. Tomorrow’s confirmed plan sets a new target.</span>
+              <span className="text-xs text-muted-foreground">The target follows today’s focus blocks. You can raise or lower it.</span>
               {goalError && <span role="alert" className="text-rose-300">{goalError}</span>}
             </form>}
             {hint ? (
@@ -774,7 +822,7 @@ export default function HomeModeBoard({
           sleepHours={sleepHours}
           sleepScore={sleepScore}
           goalsStatus={goalsStatus}
-          focusProgress={{ target: dailyFocusMin, productive: trackedForGoal }}
+          focusProgress={{ target: shownGoalMin, productive: trackedForGoal }}
         />
 
         <DayRemainingBar />
@@ -816,7 +864,7 @@ export default function HomeModeBoard({
 
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <p className="text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-              Goals · todos
+              Today · blocks
             </p>
             <span className="text-[10px] tabular-nums text-muted-foreground">
               {cardDone}/{cardTotal}
@@ -825,25 +873,26 @@ export default function HomeModeBoard({
           </div>
 
           <ul className="divide-y divide-white/10 rounded-lg border border-white/10 overflow-hidden">
-            {planGoals.map((b) => {
+            {agenda.map((b) => {
               const done = b.status === "done";
               const planned = blockPlannedMinutes(b);
               const taken = blockTakenMinutes(b);
               const busy = planBusyId === b.id;
+              const kind = blockKind(b);
               return (
-                <li key={`plan-${b.id}`} className="flex items-center gap-2 px-2.5 py-1.5">
+                <li key={`plan-${b.id}`} className="flex items-start gap-2 px-2.5 py-1.5">
                   <button
                     type="button"
                     disabled={busy}
                     className={cn(
-                      "size-4 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors",
+                      "mt-0.5 size-4 rounded-[3px] border flex items-center justify-center shrink-0 transition-colors",
                       done
                         ? "border-emerald-400/40 bg-emerald-500/15"
                         : "border-border/60 hover:border-foreground/40",
                       busy && "opacity-60",
                     )}
                     onClick={() => void togglePlanGoal(b)}
-                    aria-label={done ? "Mark plan task incomplete" : "Mark plan task done"}
+                    aria-label={done ? "Mark block incomplete" : "Mark block done"}
                   >
                     {busy ? (
                       <Loader2 className="size-2.5 animate-spin text-muted-foreground" />
@@ -861,19 +910,29 @@ export default function HomeModeBoard({
                     >
                       {b.title}
                     </p>
-                    <p className="text-[10px] tabular-nums text-muted-foreground/85 truncate">
-                      {formatRange(b.start_at, b.end_at)}
-                      {planned > 0 ? ` · ${formatHoursMins(planned)}` : ""}
-                      {taken > 0
-                        ? done
-                          ? ` · taken ${formatHoursMins(taken)}`
-                          : ` · ${formatHoursMins(taken)} in`
-                        : ""}
+                    <p className="mt-0.5 flex items-center gap-1.5 text-[10px] tabular-nums text-muted-foreground/85">
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 uppercase tracking-wider",
+                          kind === "Focus" && "bg-teal-400/15 text-teal-100",
+                          kind === "Free" && "bg-amber-400/15 text-amber-100",
+                          kind === "Sleep" && "bg-indigo-400/15 text-indigo-100",
+                          kind === "Custom" && "bg-white/10 text-foreground/80",
+                        )}
+                      >
+                        {kind} block
+                      </span>
+                      <span className="truncate">
+                        {formatRange(b.start_at, b.end_at)}
+                        {planned > 0 ? ` · ${formatHoursMins(planned)}` : ""}
+                        {taken > 0
+                          ? done
+                            ? ` · taken ${formatHoursMins(taken)}`
+                            : ` · ${formatHoursMins(taken)} in`
+                          : ""}
+                      </span>
                     </p>
                   </div>
-                  <span className="text-[9px] uppercase tracking-wider text-emerald-200/45 shrink-0">
-                    plan
-                  </span>
                 </li>
               );
             })}
@@ -942,9 +1001,9 @@ export default function HomeModeBoard({
                 </button>
               </li>
             ))}
-            {!planGoals.length && !checklist.length && !openExtras.length ? (
+            {!agenda.length && !checklist.length && !openExtras.length ? (
               <li className="px-2.5 py-2 text-[11px] text-muted-foreground">
-                No todos yet — confirm a plan with study blocks, or add a day-loop / side todo.
+                No blocks yet. Add a focus, free, or custom block on Calendar, then confirm the plan.
               </li>
             ) : null}
           </ul>

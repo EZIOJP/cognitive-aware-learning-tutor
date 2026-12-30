@@ -21,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { learningApiUrl, learnHarnessApi, type LearnProvider } from "@/api/learnHarnessClient";
-import { MarkdownNote } from "@/components/study/MarkdownNote";
+import { NoteDocumentView } from "@/features/note-renderer";
 
 type StageState = "pending" | "running" | "done" | "error";
 
@@ -1195,7 +1195,7 @@ export function TranscriptStudioPanel({ onNoteGenerated }: TranscriptStudioPanel
                 />
               ) : (
                 <div className="max-h-[360px] overflow-y-auto rounded-lg border border-border bg-card p-3.5">
-                  <MarkdownNote content={draftEdit} />
+                  <NoteDocumentView content={draftEdit} />
                 </div>
               )}
             </div>

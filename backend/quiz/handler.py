@@ -258,14 +258,37 @@ def start_low_mastery_session(
 
     n = 15 if count is None else int(count)
     n = max(1, min(40, n))
-    cards = db.query(ReviewCard).filter(ReviewCard.user_id == user.id).all()
+    cards = [
+        card
+        for card in db.query(ReviewCard).filter(ReviewCard.user_id == user.id).all()
+        if (card.format or "") != "flashcard"
+    ]
     store = imp_mod.load_store()
     session_tag = (tag or "").strip() or None
     weak = imp_mod.weak_cards_for_session(cards, tag=session_tag, store=store)
     weak = imp_mod.sort_cards_for_queue(weak, session_tag=session_tag, store=store)[:n]
     if not weak:
         raise ValueError("No low-mastery cards for this drill.")
-    items = rc_mod.expand_cards_to_quiz_items(weak)
+    from backend.quiz import study_hub
+
+    items = []
+    for card in weak:
+        payload = json.loads(card.payload_json or "{}")
+        state = srs_mod.srs_from_metadata(json.loads(card.srs_json or "{}"))
+        pack_q = study_hub._active_pack_question(payload, int(state.times_asked or 0))
+        if pack_q:
+            item = dict(pack_q)
+            item["review_card_id"] = card.id
+            item["topic_id"] = payload.get("topic_id") or card.topic
+            item["topic"] = card.topic or payload.get("topic_id")
+            items.append(item)
+        else:
+            items.extend(rc_mod.expand_cards_to_quiz_items([card]))
+        if len(items) >= n:
+            break
+    items = items[:n]
+    if not items:
+        raise ValueError("No low-mastery cards for this drill.")
     config: dict[str, Any] = {}
     if session_tag:
         config["learning_tag"] = session_tag
@@ -876,7 +899,7 @@ def _submit_vocab(
         p.interval_days = fsrs.interval_days
     db.commit()
 
-    mastery, _owes = _record_review_card(
+    mastery, owes = _record_review_card(
         db,
         user=user,
         domain="vocab",
@@ -899,6 +922,13 @@ def _submit_vocab(
         }
     )
     sess["index"] += 1
+    if owes > 0:
+        from backend.quiz import importance as imp_mod
+
+        words = list(sess.get("words") or [])
+        pos = imp_mod.recycle_insert_index(sess["index"] - 1, len(words))
+        words.insert(pos, word)
+        sess["words"] = words
     save_quiz_session(db, sess)
     next_q = _vocab_question(sess, db)
     return {
@@ -953,7 +983,7 @@ def _submit_math(
     )
 
     item_id = str(problem.get("question_id") or topic)
-    mastery, _owes = _record_review_card(
+    mastery, owes = _record_review_card(
         db,
         user=user,
         domain="math",
@@ -981,6 +1011,18 @@ def _submit_math(
             "label": topic,
         }
     )
+    if owes > 0:
+        sess["index"] = 0
+        save_global_session(db, sess)
+        return {
+            "correct": correct,
+            "feedback": f"Expected: {expected}. This question returns until it is correct.",
+            "mastery": mastery,
+            "complete": False,
+            "next_question": get_question(db, user=user, session_id=session_id),
+            "added_to_review": True,
+            "requeued": True,
+        }
     sess["index"] = 1
     save_global_session(db, sess)
     return {

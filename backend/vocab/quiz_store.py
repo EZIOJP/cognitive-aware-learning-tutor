@@ -40,13 +40,18 @@ def get_quiz_session(db: Session, external_id: str, user_id: int) -> dict[str, A
     )
     if not row:
         return None
+    if str(row.quiz_type or "").startswith("global_"):
+        return None
     words_cache = getattr(row, "_words_cache", None)
     if words_cache is None:
         from backend.vocab.repository import load_words
 
         all_words = load_words(db)
-        ids = set(json.loads(row.word_ids_json or "[]"))
-        words_cache = [w for w in all_words if int(w["id"]) in ids] if ids else all_words
+        raw_ids = json.loads(row.word_ids_json or "[]")
+        if not isinstance(raw_ids, list):
+            return None
+        by_id = {int(w["id"]): w for w in all_words}
+        words_cache = [by_id[int(i)] for i in raw_ids if str(i).isdigit() and int(i) in by_id] if raw_ids else all_words
     return {
         "user_id": row.user_id,
         "words": words_cache,
@@ -62,6 +67,9 @@ def save_quiz_session(db: Session, sess: dict[str, Any]) -> None:
     row: QuizSession = sess["row"]
     row.current_index = int(sess["index"])
     row.attempts_json = json.dumps(sess.get("attempts", []))
+    words = sess.get("words") or []
+    if words and not str(row.quiz_type or "").startswith("global_"):
+        row.word_ids_json = json.dumps([int(w["id"]) for w in words])
     db.add(row)
     db.commit()
 

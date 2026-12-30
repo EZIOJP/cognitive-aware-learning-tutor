@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 from backend.learn_harness.graph import query_graph
 from backend.learn_harness.note_rules import format_rules_for_prompt
@@ -17,7 +20,10 @@ from backend.learn_harness.tools import (
     tool_write_note,
 )
 
+# Kept for older imports/tests; extraction uses the brace-aware scanner below.
 ACTION_RE = re.compile(r"<<<(ACTION|TOOL|PROBLEM|CHECK)\s*(\{[\s\S]*?\})\s*>>>", re.MULTILINE)
+_BLOCK_OPEN_RE = re.compile(r"<<<(ACTION|TOOL|PROBLEM|CHECK)\b", re.IGNORECASE)
+_JSON_SIMPLE_ESCAPES = set('"\\/')
 
 CONFIDENCE_LABELS = {
     1: "Guess",
@@ -109,7 +115,8 @@ def build_system_prompt(session: dict[str, Any]) -> str:
 
     common_tools = f"""
 You can invoke structured actions/tools by emitting a single-line or multi-line block at the end of your reply:
-- Pose a broad-spectrum interactive Check card (works for ANY subject — Math, Science, CS, History, Languages; options/reference answer stay hidden until the learner submits with their Confidence 1–5 & Think out loud):
+- Pose a broad-spectrum interactive Check card (works for ANY subject — Math, Science, CS, History, Languages; options/reference answer stay hidden until the learner submits with their Confidence 1–5 & Think out loud). Inside <<<...>>> JSON, escape every LaTeX backslash (`$P(A \\cup B)$`, `$\\frac{{a}}{{b}}$`) so the question card can render:
+
   - Multiple-choice check:
     <<<CHECK {{"mode":"mcq","concept":"short concept name","question":"...","options":["Option A","Option B","Option C","Option D"],"correct_index":1,"why":"Clear 1-3 sentence explanation revealed after submission"}}>>>
   - Free-recall / explain check:
@@ -302,20 +309,210 @@ def validate_mermaid_dag(mermaid_code: str) -> str:
     return code.strip()
 
 
+def _json_object_end(text: str, start: int) -> int | None:
+    """Return the index just after a JSON object, tolerating raw LaTeX backslashes."""
+    if start >= len(text) or text[start] != "{":
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return None
+
+
+def repair_llm_json(raw: str) -> str:
+    """Make model JSON parseable: escape raw LaTeX, raw newlines, and keep valid escapes."""
+    out: list[str] = []
+    i = 0
+    in_str = False
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if not in_str:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_str = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+            i += 1
+            continue
+        if ch == "\r":
+            out.append("\\r")
+            i += 1
+            continue
+        if ch == "\t":
+            out.append("\\t")
+            i += 1
+            continue
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            out.append("\\\\")
+            i += 1
+            continue
+        nxt = raw[i + 1]
+        if nxt in _JSON_SIMPLE_ESCAPES:
+            out.append("\\")
+            out.append(nxt)
+            i += 2
+            continue
+        if nxt == "u" and i + 5 < n and re.fullmatch(r"[0-9a-fA-F]{4}", raw[i + 2 : i + 6]):
+            out.append(raw[i : i + 6])
+            i += 6
+            continue
+        if nxt in "bfnrt":
+            after = raw[i + 2] if i + 2 < n else ""
+            if after.isalpha():
+                # \frac \times \neq \beta \rho — LaTeX, not a JSON control escape.
+                out.append("\\\\")
+                out.append(nxt)
+                i += 2
+                continue
+            out.append("\\")
+            out.append(nxt)
+            i += 2
+            continue
+        out.append("\\\\")
+        out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _strip_trailing_commas(text: str) -> str:
+    out: list[str] = []
+    in_str = False
+    escape = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < len(text) and text[j] in " \t\r\n":
+                j += 1
+            if j < len(text) and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def loads_llm_json(payload: str) -> Any:
+    """Parse model JSON, repairing the LaTeX/backslash mistakes that drop question cards."""
+    last_err: Exception | None = None
+    repaired = repair_llm_json(payload)
+    for candidate in (payload, repaired, _strip_trailing_commas(payload), _strip_trailing_commas(repaired)):
+        try:
+            return json.loads(candidate)
+        except Exception as exc:
+            last_err = exc
+    assert last_err is not None
+    raise last_err
+
+
+def iter_structured_blocks(raw_reply: str) -> list[tuple[int, int, str, str]]:
+    """Find <<<KIND {json}>>> spans. Returns (start, end, kind, payload)."""
+    found: list[tuple[int, int, str, str]] = []
+    pos = 0
+    while True:
+        match = _BLOCK_OPEN_RE.search(raw_reply, pos)
+        if not match:
+            break
+        kind = match.group(1).upper()
+        i = match.end()
+        while i < len(raw_reply) and raw_reply[i].isspace():
+            i += 1
+        if raw_reply.startswith("```", i):
+            nl = raw_reply.find("\n", i)
+            if nl != -1:
+                i = nl + 1
+                while i < len(raw_reply) and raw_reply[i].isspace():
+                    i += 1
+        if i >= len(raw_reply) or raw_reply[i] != "{":
+            pos = match.end()
+            continue
+        obj_end = _json_object_end(raw_reply, i)
+        if obj_end is None:
+            pos = match.end()
+            continue
+        j = obj_end
+        while j < len(raw_reply) and raw_reply[j].isspace():
+            j += 1
+        if raw_reply.startswith("```", j):
+            j += 3
+            while j < len(raw_reply) and raw_reply[j].isspace():
+                j += 1
+        if raw_reply.startswith(">>>", j):
+            end = j + 3
+        elif j >= len(raw_reply):
+            end = obj_end
+        else:
+            pos = match.end()
+            continue
+        found.append((match.start(), end, kind, raw_reply[i:obj_end]))
+        pos = end
+    return found
+
+
 def apply_structured_blocks(
     session: dict[str, Any], raw_reply: str
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """Extract <<<ACTION|TOOL|PROBLEM ...>>> blocks, execute tools, mutate session, return clean text."""
     actions: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
+    applied_spans: list[tuple[int, int]] = []
 
-    for match in ACTION_RE.finditer(raw_reply):
-        kind = match.group(1)
-        payload_str = match.group(2)
+    for start, end, kind, payload_str in iter_structured_blocks(raw_reply):
         try:
-            payload = json.loads(payload_str)
-        except Exception:
+            payload = loads_llm_json(payload_str)
+        except Exception as exc:
+            log.warning("LearnHarness %s block JSON failed: %s", kind, exc)
             continue
+        if not isinstance(payload, dict):
+            log.warning("LearnHarness %s block was not a JSON object", kind)
+            continue
+        applied_spans.append((start, end))
 
         if kind == "ACTION":
             atype = str(payload.get("type") or "")
@@ -429,5 +626,14 @@ def apply_structured_blocks(
                 )
                 tool_results.append({"name": tname, "result": res})
 
-    clean_text = ACTION_RE.sub("", raw_reply).strip()
+    if not applied_spans:
+        clean_text = raw_reply.strip()
+    else:
+        parts: list[str] = []
+        cursor = 0
+        for start, end in applied_spans:
+            parts.append(raw_reply[cursor:start])
+            cursor = end
+        parts.append(raw_reply[cursor:])
+        clean_text = "".join(parts).strip()
     return clean_text, actions, tool_results

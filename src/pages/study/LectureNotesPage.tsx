@@ -65,6 +65,7 @@ import { StudyLibraryReviewPanel } from "../../components/study/StudyLibraryRevi
 import { StudyLibraryStepper, type StudyWorkflowStep } from "../../components/study/StudyLibraryStepper";
 import { StudyLibrarySearchBar, type LibrarySearchFilter, type SearchScope } from "../../components/study/StudyLibrarySearchBar";
 import { findInNoteContent, scrollToCharOffset } from "../../components/study/inNoteSearch";
+import { scrollNoteToTopic } from "../../components/study/noteTopicScroll";
 import { StudyLibraryExplorer } from "../../components/study/StudyLibraryExplorer";
 import { StudyLibraryBreadcrumb } from "../../components/study/StudyLibraryBreadcrumb";
 import { StudyLibraryFileToolbar } from "../../components/study/StudyLibraryFileToolbar";
@@ -447,10 +448,26 @@ export function LectureNotesPage() {
   useEffect(() => {
     if (!selectedNote || showCompare) return;
     const meta = findLibraryFile(libraryTree, selectedNote);
-    const top =
-      readingOverrides[selectedNote]?.read_scroll_top ?? meta?.read_scroll_top ?? 0;
+    const topicJump = searchParams.get("topic")?.trim();
+    const top = topicJump
+      ? 0
+      : readingOverrides[selectedNote]?.read_scroll_top ?? meta?.read_scroll_top ?? 0;
     setOpenScrollTop(top);
-  }, [selectedNote, showCompare, libraryTree]);
+  }, [selectedNote, showCompare, libraryTree, readingOverrides, searchParams]);
+
+  useEffect(() => {
+    const topic = searchParams.get("topic")?.trim();
+    if (!topic || contentLoading || !content || showCompare) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      scrollNoteToTopic(scrollContainerRef.current, topic);
+      if (tries >= 40) {
+        window.clearInterval(timer);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [searchParams, content, contentLoading, showCompare, selectedNote]);
 
   useEffect(() => {
     if (!selectedNote || showCompare) return;

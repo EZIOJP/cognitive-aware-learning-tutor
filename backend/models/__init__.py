@@ -16,6 +16,7 @@ from backend.models.word import Word
 from backend.models.knowledge_graph import KgNode, KgEdge, KgEmbedding, KgObservation
 from backend.models.review_card import QuizDeck, ReviewCard
 from backend.models.study_loop import StudyLoopSession, StudyLoopDay
+from backend.models.learning_read import LearningRead
 from backend.models.timetable import Timetable, TimetableTask, TrackedSession
 from backend.models.planner import PlannerBlock
 from backend.models.planner_routine import PlannerRoutine
@@ -53,6 +54,7 @@ __all__ = [
     "QuizDeck",
     "StudyLoopSession",
     "StudyLoopDay",
+    "LearningRead",
     "Timetable",
     "TimetableTask",
     "TrackedSession",

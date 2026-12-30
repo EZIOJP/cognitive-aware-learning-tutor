@@ -140,7 +140,7 @@ def test_mode_c_only_if_all_non_stub(tmp_path: Path, monkeypatch):
 
 
 def test_done_with_owes_remaining(db):
-    due = srs_mod.SrsState(mastery=1, owes_corrects=2, interval_days=3)
+    due = srs_mod.SrsState(mastery=1, owes_corrects=1, interval_days=3)
     row = StudyLoopDay(
         user_id=1,
         day="2026-09-04",
@@ -177,7 +177,7 @@ def test_done_with_owes_remaining(db):
     with patch.object(dbite, "_quiz_attempted_ids", return_value=monkeypatch_ids):
         assert dbite.evaluate_state(db, row) == "done"
     # debt still on a card does not block done
-    assert due.owes_corrects == 2
+    assert due.owes_corrects == 1
 
 
 def test_empty_candidates(monkeypatch, db):

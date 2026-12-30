@@ -21,24 +21,24 @@ def test_recycle_correct_does_not_reschedule():
     due = datetime.now(UTC) + timedelta(days=4)
     state = srs_mod.SrsState(
         mastery=2,
-        owes_corrects=2,
+        owes_corrects=1,
         interval_days=4,
         due_date=due,
         stability=8.0,
         difficulty=5.0,
     )
     nxt = srs_mod.apply_recycle_answer(state, correct=True)
-    assert nxt.owes_corrects == 1
+    assert nxt.owes_corrects == 0
     assert nxt.mastery == 3
     assert nxt.interval_days == 4
     assert nxt.due_date == due
     assert nxt.stability == 8.0
 
 
-def test_fail_while_owing_resets_to_two_never_three():
+def test_fail_while_owing_resets_to_one():
     state = srs_mod.SrsState(mastery=1, owes_corrects=1)
     nxt = srs_mod.apply_recycle_answer(state, correct=False)
-    assert nxt.owes_corrects == 2
+    assert nxt.owes_corrects == 1
 
 
 def test_is_due_when_owes_even_if_future():
@@ -50,7 +50,7 @@ def test_is_due_when_owes_even_if_future():
     assert srs_mod.is_due(state) is True
 
 
-def test_entry_fail_sets_owes_two_and_full_grade(tmp_path: Path):
+def test_entry_fail_sets_owes_one_and_full_grade(tmp_path: Path):
     path = tmp_path / "tag_importance.json"
     store = imp.empty_store()
     state = srs_mod.SrsState(mastery=3)
@@ -61,7 +61,7 @@ def test_entry_fail_sets_owes_two_and_full_grade(tmp_path: Path):
         session_tag="MT1-T07",
         store=store,
     )
-    assert nxt.owes_corrects == 2
+    assert nxt.owes_corrects == 1
     assert nxt.due_date is not None
     assert nxt.interval_days >= 1
     assert nxt.mastery == 1  # 3 - 2
@@ -71,13 +71,13 @@ def test_owing_correct_skips_fsrs():
     due = datetime.now(UTC) + timedelta(days=6)
     state = srs_mod.SrsState(
         mastery=6,
-        owes_corrects=2,
+        owes_corrects=1,
         interval_days=6,
         due_date=due,
         stability=12.0,
     )
     nxt = imp.apply_learning_grade(state, correct=True, payload={"tags": ["X"]})
-    assert nxt.owes_corrects == 1
+    assert nxt.owes_corrects == 0
     assert nxt.interval_days == 6
     assert nxt.stability == 12.0
     assert nxt.mastery == 7
@@ -103,7 +103,7 @@ def test_due_submit_with_debt_is_recycle():
         topic="MT1-T07",
     )
     st = srs_mod.srs_from_metadata(__import__("json").loads(card.srs_json))
-    st.owes_corrects = 2
+    st.owes_corrects = 1
     st.due_date = due
     st.interval_days = 10
     st.stability = 9.0
@@ -121,7 +121,7 @@ def test_due_submit_with_debt_is_recycle():
         topic="MT1-T07",
     )
     st2 = srs_mod.srs_from_metadata(__import__("json").loads(card2.srs_json))
-    assert st2.owes_corrects == 1
+    assert st2.owes_corrects == 0
     assert st2.interval_days == 10
     db.close()
 

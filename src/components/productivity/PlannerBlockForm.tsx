@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../app/components/ui/button";
 
-const CATEGORIES = ["reading", "study", "lecture", "review", "break"] as const;
+const KINDS = [
+  { id: "focus", label: "Focus", category: "study", hint: "Study or work. Counts toward today’s target." },
+  { id: "free", label: "Free", category: "break", hint: "Break, meal, or rest. Opens free time while it runs." },
+  { id: "custom", label: "Custom", category: "personal", hint: "Anything else on the calendar." },
+] as const;
+
+type KindId = (typeof KINDS)[number]["id"];
 
 type Props = {
   defaultStart?: Date;
@@ -30,12 +36,13 @@ export function PlannerBlockForm({
   onCancel,
   embedded = false,
 }: Props) {
-  const [title, setTitle] = useState("1 hr reading");
-  const [category, setCategory] = useState<string>("reading");
+  const [title, setTitle] = useState("");
+  const [kind, setKind] = useState<KindId>("focus");
   const [duration, setDuration] = useState(defaultDuration);
   const [startLocal, setStartLocal] = useState(() => toLocalInput(defaultStart ?? new Date()));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const selected = KINDS.find((k) => k.id === kind) ?? KINDS[0];
 
   useEffect(() => {
     if (defaultStart) setStartLocal(toLocalInput(defaultStart));
@@ -52,8 +59,8 @@ export function PlannerBlockForm({
     try {
       const start = new Date(startLocal);
       await onSubmit({
-        title: title.trim() || "Study block",
-        category,
+        title: title.trim() || `${selected.label} block`,
+        category: selected.category,
         start_at: start.toISOString(),
         duration_minutes: duration,
       });
@@ -73,30 +80,37 @@ export function PlannerBlockForm({
           : "space-y-3 p-4 rounded-lg border border-border bg-card"
       }
     >
-      <h3 className="text-sm font-semibold text-foreground">Quick add block</h3>
+      <h3 className="text-sm font-semibold text-foreground">Add block</h3>
       {error && <p className="text-xs text-red-400">{error}</p>}
       <label className="block text-xs text-muted-foreground">
-        Title
+        Task
         <input
           className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5 text-sm"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
+          placeholder="What is this block for?"
         />
       </label>
-      <label className="block text-xs text-muted-foreground">
-        Category
-        <select
-          className="mt-1 w-full rounded border border-border bg-background px-2 py-1.5 text-sm"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-        >
-          {CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
+      <div>
+        <p className="text-xs text-muted-foreground">Block</p>
+        <div className="mt-1 grid grid-cols-3 gap-1.5">
+          {KINDS.map((k) => (
+            <button
+              key={k.id}
+              type="button"
+              className={
+                kind === k.id
+                  ? "rounded-md border border-teal-300/50 bg-teal-400/15 px-2 py-1.5 text-xs text-teal-50"
+                  : "rounded-md border border-border/60 px-2 py-1.5 text-xs text-muted-foreground hover:bg-white/5"
+              }
+              onClick={() => setKind(k.id)}
+            >
+              {k.label}
+            </button>
           ))}
-        </select>
-      </label>
+        </div>
+        <p className="mt-1 text-[11px] text-muted-foreground">{selected.hint}</p>
+      </div>
       <div className="grid grid-cols-2 gap-2">
         <label className="block text-xs text-muted-foreground">
           Start
